@@ -39,6 +39,12 @@ jobs:
             case "$v" in *[\'\"\\\&\|\<\>]*) echo "unexpected character in a config value" >&2; exit 1 ;; esac
           done
           API=${MC_BACKEND%/}
+          # api.php refuses PHP older than the newest release of the branch
+          # its MC_PHP_MIN names.
+          BRANCH=$(sed -n "s/^define('MC_PHP_MIN', '\([0-9]*\.[0-9]*\)\.[0-9]*');\$/\1/p" frontend/api.php)
+          PHP_MIN=$(curl -fsS --retry 3 "https://www.php.net/releases/index.php?json&version=$BRANCH" | jq -r .version)
+          case "$PHP_MIN" in "$BRANCH".[0-9]*) ;; *) echo "no PHP $BRANCH release found" >&2; exit 1 ;; esac
+          case "$PHP_MIN" in *[!0-9.]*) echo "unexpected PHP version $PHP_MIN" >&2; exit 1 ;; esac
           if grep -n -E '<(link|script|img)[^>]*(href|src)="[^"?:]+"' frontend/index.html; then
             echo "local include without a version stamp" >&2; exit 1
           fi
@@ -48,11 +54,13 @@ jobs:
               -e "s|?v=[^\"]*\"|?v=$VERSION\"|g" frontend/index.html > frontend/index.html.new
           mv frontend/index.html.new frontend/index.html
           sed -e "s|^define('MC_BACKEND', '[^']*');|define('MC_BACKEND', '$API');|" \
-              -e "s|^define('MC_VERSION', '[^']*');|define('MC_VERSION', '$VERSION');|" frontend/api.php > frontend/api.php.new
+              -e "s|^define('MC_VERSION', '[^']*');|define('MC_VERSION', '$VERSION');|" \
+              -e "s|^define('MC_PHP_MIN', '[^']*');|define('MC_PHP_MIN', '$PHP_MIN');|" frontend/api.php > frontend/api.php.new
           mv frontend/api.php.new frontend/api.php
           grep -F "<body data-api=\"$API\" data-version=\"$VERSION\">" frontend/index.html
           grep -F "define('MC_BACKEND', '$API');" frontend/api.php
           grep -F "define('MC_VERSION', '$VERSION');" frontend/api.php
+          grep -F "define('MC_PHP_MIN', '$PHP_MIN');" frontend/api.php
           # Every include stamp carries the release, or the upload stops.
           n=$(awk '{ while (match($0, /[?]v=[^"]*"/)) { n++; $0 = substr($0, RSTART + RLENGTH) } } END { print n + 0 }' frontend/index.html)
           m=$(awk -v s="?v=$VERSION\"" '{ while ((i = index($0, s)) > 0) { m++; $0 = substr($0, i + length(s)) } } END { print m + 0 }' frontend/index.html)

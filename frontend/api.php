@@ -24,6 +24,11 @@ header('Cache-Control: no-store');
 define('MC_BACKEND', 'http://localhost:8080');
 define('MC_VERSION', 'dev');
 
+// The oldest PHP this answers on; older PHP gets a 500. The frontend deploy
+// raises it to the newest release of its branch, so a host that lacks the
+// latest security fixes serves nothing.
+define('MC_PHP_MIN', '8.5.0');
+
 // Seconds one call to the backend may take. Two tries stay within
 // HEALTH_TTL.
 const BACKEND_TIMEOUT = 3;
@@ -126,6 +131,10 @@ function fail(int $code, string $msg): never {
     exit;
 }
 
+// The release number alone: distribution builds append their own suffix.
+if (version_compare(PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . '.' . PHP_RELEASE_VERSION, MC_PHP_MIN, '<')) {
+    fail(500, 'PHP ' . MC_PHP_MIN . ' or newer required');
+}
 if (basename($path) !== 'backend-health') {
     fail(404, 'unknown endpoint');
 }

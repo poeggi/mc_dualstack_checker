@@ -55,8 +55,9 @@ jobs:
       - name: local includes carry a version stamp
         run: |
           ! grep -n -E '<(link|script|img)[^>]*(href|src)="[^"?:]+"' frontend/index.html backend/www/*.html
-      - run: php -l frontend/api.php
-      - run: sh -n test/backend.sh && sh -n test/live.sh && sh -n .github/stamp.sh && sh -n .github/image.sh
+      - name: api.php on the newest PHP 8.5
+        run: docker run --rm -v "$PWD:/repo:ro" php:8.5-cli sh /repo/test/frontend.sh
+      - run: sh -n test/backend.sh && sh -n test/frontend.sh && sh -n test/live.sh && sh -n .github/stamp.sh && sh -n .github/image.sh
       - name: ascii only
         run: |
           ! git ls-files -z ':!*.png' | xargs -0 env LC_ALL=C grep -n '[^ -~	]'

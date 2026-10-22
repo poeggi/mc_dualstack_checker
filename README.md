@@ -26,7 +26,7 @@ Co-developed with Claude, Anthropic's AI assistant.
 
 - `backend/` - the backend service: `/ping` probes one address, `/health` reports its state. It also serves the API host's pages from `www/`. One static binary, shipped as a container image (`Dockerfile`).
 - `frontend/` - the page plus `api.php` for the web host. `.htaccess` sets up the web host.
-- `test/` - backend checks (CI) and live end-to-end checks.
+- `test/` - backend and `api.php` checks (CI) and live end-to-end checks.
 - `docs/api.md` - API reference.
 - `.github/workflows/` - CI on push, deploys on release. `.github/stamp.sh` and `.github/image.sh` do the release's steps.
 - `cosign.pub` - the public key the images are signed with.
@@ -57,6 +57,8 @@ cd backend && ALLOWED_ORIGINS=http://localhost:8000 go run .
 cd frontend && php -S localhost:8000 api.php
 ```
 
+`api.php` needs PHP 8.5. The frontend deploy raises that to the newest 8.5 release. On older PHP every API answer is a 500.
+
 `api.php` doubles as the router of the development server: it answers `api/<endpoint>` and serves the other files, scripts excepted. On the web host, `.htaccess` maps `api/<endpoint>` to it and hides `.php` files by name. Browsers revalidate the page on every load; stylesheet, script and icons are cached for an hour and carry the release as a version stamp in their URLs, so a new release is a new URL. PHP runs there as CGI, which needs `Options +ExecCGI`.
 
 The page's `data-api` attribute and `api.php` point at `http://localhost:8080` by default; the frontend deploy writes the live address into both. The page sends probes to that address from the browser, so the backend must allow the page's origin in `ALLOWED_ORIGINS`.
@@ -67,9 +69,10 @@ The backend listens on `127.0.0.1` only. It does not probe internal addresses. T
 
 - `cd backend && go test ./...` checks how failed probes are classified, the race of the Bedrock transports, the NetherNet probe against fake plain and HTTPS servers, weak answers, the Java probe against a fake server (connection IDs, Ping and Pong, no status), the status and text component parser, text clipping and the usage counters.
 - `sh test/backend.sh` starts the backend locally and checks endpoints, validation, connection IDs, the Bedrock transports against fake servers, name lookups, the internal-address filter, the cache and the limits.
+- `sh test/frontend.sh` runs `api.php` on PHP's development server against a stub backend. It checks every answer of `api/backend-health` and the PHP version floor, and fails on any PHP warning or deprecation. It needs PHP 8.5; without it, use `docker run --rm -v "$PWD:/repo:ro" php:8.5-cli sh /repo/test/frontend.sh`.
 - `sh test/live.sh` checks a deployed web interface and API end to end. It reads `WEB` (page URL), `API` (API URL), `LIVE_BEDROCK_HOST` (a dual-stack Bedrock server) and `LIVE_JAVA_HOST` (a Java server). Each part runs only when its setting is given.
 
-CI runs the first two on pushes to main and on pull requests. The "Live check" workflow runs `test/live.sh` after each frontend deploy, once it sees the released version on the VM, plus daily and on demand. It takes `WEB` from the variable `LIVE_URL`, `API` from the variable `MC_BACKEND`, and the two server names from secrets of the same names.
+CI runs the first three on pushes to main and on pull requests. The "Live check" workflow runs `test/live.sh` after each frontend deploy, once it sees the released version on the VM, plus daily and on demand. It takes `WEB` from the variable `LIVE_URL`, `API` from the variable `MC_BACKEND`, and the two server names from secrets of the same names.
 
 ## Deployment
 
@@ -110,7 +113,7 @@ The page paints server icons into a canvas. A Content-Security-Policy on the web
 
 For the live check, optionally add the secrets `LIVE_BEDROCK_HOST` (a dual-stack Bedrock server that is always up) and `LIVE_JAVA_HOST` (a Java server that is always up). Without them, those checks are skipped.
 
-The workflow writes `MC_BACKEND` and the release tag into the page and into `api.php` before upload: the footer version, the page's `data-` attributes and the version stamps of its includes. CI, the frontend deploy and the backend release refuse a page that includes a local file without a stamp, and a deploy stops when a stamp misses the release.
+The workflow writes `MC_BACKEND` and the release tag into the page and into `api.php` before upload: the footer version, the page's `data-` attributes and the version stamps of its includes. It also writes the newest PHP 8.5 release, from php.net, into `api.php` as the minimum. The deploy stops when php.net gives no answer. CI, the frontend deploy and the backend release refuse a page that includes a local file without a stamp, and a deploy stops when a stamp misses the release.
 
 ### Release flow
 
