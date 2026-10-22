@@ -13,7 +13,7 @@ SRC=$(cd "$(dirname "$0")/../frontend" && pwd) || exit 1
 PORT=${PORT:-8095}
 W=$(mktemp -d)
 pids=
-trap 'kill $pids 2>/dev/null; rm -rf "$W"' EXIT
+trap 'kill $pids 2>/dev/null; wait; rm -rf "$W"' EXIT
 
 fails=0
 ok()   { echo "ok    $1"; }
