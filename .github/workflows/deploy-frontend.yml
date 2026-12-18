@@ -21,12 +21,20 @@ on:
 permissions:
   contents: read
 
+# Releases deploy one after the other, so an older one never lands last.
+concurrency:
+  group: deploy-frontend
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: production
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: write the settings into the page and api.php
         # The values end up inside HTML attributes, PHP string literals and

@@ -189,7 +189,13 @@ function api(endpoint, params) {
     var timer = setTimeout(function () { ctrl.abort(); }, PROBE_TIMEOUT_MS);
     return fetch(apiBase + "/" + endpoint + (q ? "?" + q : ""), { cache: "no-store", signal: ctrl.signal }).then(
         function (res) {
-            return res.json().catch(function () { return {}; }).then(function (body) {
+            // A body that is no JSON counts as empty; a timeout or a lost
+            // connection while it is read counts as unreachable.
+            return res.json().catch(function (e) {
+                if (e instanceof SyntaxError) return {};
+                clearTimeout(timer);
+                throw { unreachable: true };
+            }).then(function (body) {
                 clearTimeout(timer);
                 if (res.status === 429) throw { rateLimited: true, retry: parseInt(res.headers.get("Retry-After"), 10) || 10, message: body.error };
                 if (!res.ok) throw { message: body.error || ("Request failed (" + res.status + ")") };

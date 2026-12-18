@@ -13,9 +13,12 @@ PORT=${PORT:-8089}
 B="http://127.0.0.1:$PORT"
 F="http://127.0.0.1:$((PORT + 1))"
 STATS=$(mktemp -d)
-PORT=$PORT FILTER_INTERNAL_TARGETS=false STATE_DIRECTORY=$STATS go run . >/dev/null 2>&1 &
+# Built first: go run does not pass a kill on to the backend it starts.
+bin=$STATS/backend$(go env GOEXE)
+go build -o "$bin" . || exit 1
+PORT=$PORT FILTER_INTERNAL_TARGETS=false STATE_DIRECTORY=$STATS "$bin" >/dev/null 2>&1 &
 pid=$!
-PORT=$((PORT + 1)) go run . >/dev/null 2>&1 &
+PORT=$((PORT + 1)) "$bin" >/dev/null 2>&1 &
 fpid=$!
 trap 'kill $pid $fpid 2>/dev/null; rm -rf "$STATS"' EXIT
 for u in "$B" "$F"; do

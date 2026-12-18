@@ -17,8 +17,11 @@ set -eu
 
 repo=$1
 tag=$2
-case "$tag" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "tag must look like v1.2.3" >&2; exit 1 ;; esac
-full=${tag#v}
+case "$tag" in
+    v*[!0-9.]*) ;;
+    v[0-9]*.[0-9]*.[0-9]*) full=${tag#v} ;;
+esac
+[ -n "${full:-}" ] || { echo "tag must look like v1.2.3" >&2; exit 1; }
 major=${full%%.*}
 tls=${TLS_VERIFY:-true}
 cd "$(dirname "$0")/.."
