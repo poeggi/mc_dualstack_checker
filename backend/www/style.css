@@ -71,7 +71,7 @@ th[scope="row"] { color: inherit; }
 .tip-group + .tip-group { margin-top: .2rem; padding-top: .2rem; border-top: 1px solid var(--border); }
 /* Phones: lower charts and tighter spacing, so the usage page fits one screen. */
 @media (max-width: 480px) {
-    body { padding: .5rem 1rem 1rem; }
+    body.narrow { padding: .5rem 1rem 1rem; }
     .narrow > main { gap: .5rem; }
     .narrow > header { margin-bottom: .5rem; }
     .narrow > footer { margin-top: .5rem; }

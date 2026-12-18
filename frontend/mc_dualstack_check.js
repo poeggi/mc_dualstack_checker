@@ -669,7 +669,7 @@ function ipCard(r, label) {
     const cls = state === "online" ? "online" : state === "offline" || state === "unreachable" ? "offline" : "unknown";
     const card = el("div", `card ip-card ${cls}`);
     const head = el("div", "ip-card-head text-strong");
-    const title = el("span", "head-title");
+    const title = el("div", "head-title");
     title.appendChild(el("h2", "", label));
     const icon = state === "online" ? headIcon(r.info) : null;
     if (icon) title.appendChild(icon);

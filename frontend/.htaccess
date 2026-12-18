@@ -11,7 +11,9 @@ RewriteRule (^|/)\. - [R=404,L]
 
 # api/backend-health ends its answer before it refreshes the health copy.
 # Compression would hold the answer back until the script ends.
-SetEnvIf Request_URI "/api/[^/]+$" no-gzip=1 no-brotli=1
+<IfModule mod_setenvif.c>
+    SetEnvIf Request_URI "/api/[^/]+$" no-gzip=1 no-brotli=1
+</IfModule>
 
 # Browsers revalidate the page on every load (a cheap 304 when unchanged).
 # Stylesheet, script and icons are cached for an hour: the page names them

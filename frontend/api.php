@@ -51,7 +51,6 @@ function backend(string $endpoint): array {
         CURLOPT_TIMEOUT           => BACKEND_TIMEOUT,
         // The copy is served to every visitor; a health answer is tiny.
         CURLOPT_MAXFILESIZE_LARGE => 1 << 20,
-        CURLOPT_PROTOCOLS_STR     => 'http,https',
         CURLOPT_USERAGENT         => 'mc_dualstack_check/' . MC_VERSION . ' (https://www.poggensee.it/mc_dualstack_check/)',
     ]);
     $retry  = null;
