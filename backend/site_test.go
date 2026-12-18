@@ -132,6 +132,23 @@ func TestSecuredHeaders(t *testing.T) {
 	}
 }
 
+// format=text sends answers, errors included, as plain text.
+func TestPlainText(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", endpoint([]string{"*"}, handleHealth))
+	mux.HandleFunc("/", siteHandler(""))
+	h := secured(mux)
+	for target, code := range map[string]int{"/health?format=text": 200, "/nope?format=text": 404} {
+		w := get(t, h, http.MethodGet, target, map[string]string{"X-Forwarded-For": "198.51.100.78"})
+		if w.Code != code || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" || !strings.Contains(w.Body.String(), "{") {
+			t.Errorf("%s: %d %q %q", target, w.Code, w.Header().Get("Content-Type"), w.Body.String())
+		}
+	}
+	if w := get(t, h, http.MethodGet, "/health", map[string]string{"X-Forwarded-For": "198.51.100.78"}); w.Header().Get("Content-Type") != "application/json" {
+		t.Errorf("without format: %q", w.Header().Get("Content-Type"))
+	}
+}
+
 func TestHealthCheck(t *testing.T) {
 	status := http.StatusOK
 	body := `{"ok":true}`

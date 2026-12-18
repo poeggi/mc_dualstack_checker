@@ -10,6 +10,8 @@
 
 /* == 1. Tokens ================================================== */
 :root {
+    /* The browser draws its own controls, scrollbars and menus dark too. */
+    color-scheme: dark;
     --bg:        #0f1117;
     --surface:   #16191f;
     --surface2:  #1c2028;
@@ -45,7 +47,7 @@
     --radius:         7px;
     --radius-control: 4px;
     --radius-badge:   3px;
-    --page-width:   750px;
+    --page-width:   46.875rem;
 }
 
 /* == 2. Base ==================================================== */
@@ -61,12 +63,24 @@ body {
     line-height: var(--leading);
     background: var(--bg);
     color: var(--text);
-    min-height: 100vh;
     padding: 1rem var(--gap);
 }
 input, select, button { font: inherit; }
 a { color: inherit; }
 ::placeholder { color: var(--muted); font-style: italic; opacity: 1; }
+/* Headings take their look from the text roles. */
+h2 { font-size: inherit; font-weight: inherit; }
+/* A keyboard focus ring; mouse and touch focus show none. */
+button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+/* Text for screen readers and text browsers only. */
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+    clip-path: inset(50%);
+}
 
 /* == 3. Text roles ============================================== */
 .text-title  { font-size: var(--text-lg); font-weight: 600; }
@@ -91,6 +105,8 @@ a { color: inherit; }
     gap: var(--gap);
 }
 .header {
+    max-width: var(--page-width);
+    margin: 0 auto var(--gap);
     display: flex;
     align-items: baseline;
     gap: .75rem;
@@ -244,6 +260,7 @@ button.btn-active::after {
 .ip-card.unknown { opacity: .55; }
 .ip-card-head {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
     gap: .5rem;
@@ -256,7 +273,7 @@ button.btn-active::after {
 .head-title { display: flex; align-items: center; gap: .45rem; }
 .head-icon  { width: 20px; height: 20px; image-rendering: pixelated; border-radius: 2px; }
 
-.badge-group { display: flex; align-items: center; gap: .3rem; }
+.badge-group { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
 .badge {
     padding: .12rem .45rem;
     border: 1px solid transparent;
@@ -289,20 +306,29 @@ button.btn-active::after {
 
 .port-struck { color: var(--red); text-decoration: line-through; }
 
-/* Extra rows, opened by a hidden checkbox */
-.card-extra-toggle,
+/* Extra rows, opened by the More button */
 .ip-rows-extra,
 .toggle-less,
-.card-extra-toggle:checked ~ .ip-row-toggle .toggle-more { display: none; }
-.card-extra-toggle:checked ~ .ip-rows-extra             { display: block; }
-.card-extra-toggle:checked ~ .ip-row-toggle .toggle-less { display: inline; }
+.ip-rows.open .toggle-more  { display: none; }
+.ip-rows.open .ip-rows-extra { display: block; }
+.ip-rows.open .toggle-less  { display: inline; }
 .ip-row-toggle {
+    width: 100%;
+    min-width: 0;
+    padding: var(--pad-y) var(--pad-x);
+    color: inherit;
+    background: none;
+    border-radius: 0;
+    text-align: left;
     cursor: pointer;
     -webkit-user-select: none;
     user-select: none;
     border-top: 1px dashed var(--border);
 }
+.ip-row-toggle:hover,
+.ip-row-toggle:active { opacity: 1; cursor: pointer; }
 .ip-row-toggle:hover .toggle-label { color: var(--blue); }
+.ip-row-toggle:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 
 /* Failure log */
 .debug-card { border-color: var(--amber); }

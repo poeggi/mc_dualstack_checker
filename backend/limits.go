@@ -12,7 +12,9 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,7 +28,7 @@ const (
 	rlBatch       = 4 // tokens that arrive together
 	rlBatchEvery  = 7 * time.Second
 	clientIdle    = 2 * time.Minute
-	clientsMax    = 10000
+	clientsMax    = 1 << 16
 	healthMax     = 4
 	maxInFlight   = 128
 )
@@ -46,10 +48,17 @@ type probeCache struct {
 
 var cache = &probeCache{m: map[string]*cacheEntry{}}
 
+// refusedState marks the result of a probe that admit refused; it never
+// reaches an answer.
+const refusedState = "refused"
+
 // get returns the cached result for key, or runs probe once for all
 // concurrent callers. A probe that returns ok=false is not stored. With
-// cacheMax entries, new probes run uncached until sweep frees room.
-func (c *probeCache) get(ctx context.Context, key string, probe func() (PingResult, bool)) PingResult {
+// cacheMax entries, new probes run uncached until sweep frees room. admit
+// is asked only before a new probe, so cached answers and callers that
+// wait for a running probe are never refused; a refused probe leaves
+// nothing behind.
+func (c *probeCache) get(ctx context.Context, key string, admit func() bool, probe func() (PingResult, bool)) PingResult {
 	c.mu.Lock()
 	if e := c.m[key]; e != nil {
 		select {
@@ -69,6 +78,10 @@ func (c *probeCache) get(ctx context.Context, key string, probe func() (PingResu
 				return PingResult{State: "offline", Error: describe(ctx.Err())}
 			}
 		}
+	}
+	if !admit() {
+		c.mu.Unlock()
+		return PingResult{State: refusedState}
 	}
 	if len(c.m) >= cacheMax {
 		c.mu.Unlock()
@@ -125,8 +138,36 @@ type limiter struct {
 var limits = &limiter{clients: map[string]*client{}}
 
 // overflowClient is charged for new clients while the table holds
-// clientsMax, so they share one budget until sweep frees room.
+// clientsMax clients that are all blocked, so they share one budget until
+// sweep frees room.
 const overflowClient = "overflow"
+
+// evictSample is how many clients evict looks at: a full scan under the
+// lock would let a flood of new clients stall every request.
+const evictSample = 64
+
+// evict drops the client seen longest ago among evictSample clients, in
+// the map's random order, that are not blocked, so a full table still takes
+// new clients. It reports whether it dropped one.
+func (l *limiter) evict(now time.Time) bool {
+	var oldest string
+	var seen time.Time
+	n := 0
+	for k, c := range l.clients {
+		if n++; n > evictSample {
+			break
+		}
+		if now.Before(c.blocked) || oldest != "" && !c.last.Before(seen) {
+			continue
+		}
+		oldest, seen = k, c.last
+	}
+	if oldest == "" {
+		return false
+	}
+	delete(l.clients, oldest)
+	return true
+}
 
 // admitProbe charges one probe request to ip and records the target system.
 // A system new to a full window blocks the client until the oldest system
@@ -177,7 +218,7 @@ func (l *limiter) admit(ip string, check func(c *client, now time.Time) (string,
 	defer l.mu.Unlock()
 
 	c := l.clients[ip]
-	if c == nil && len(l.clients) >= clientsMax {
+	if c == nil && len(l.clients) >= clientsMax && !l.evict(now) {
 		ip = overflowClient
 		c = l.clients[ip]
 	}
@@ -226,11 +267,99 @@ func (l *limiter) sweep() {
 }
 
 func secondsUntil(t, now time.Time) int {
-	s := int(t.Sub(now).Seconds()) + 1
-	if s < 1 {
-		s = 1
+	return max(int(t.Sub(now).Seconds())+1, 1)
+}
+
+// -- per-target limits ---------------------------------------------
+
+// A probe that no cached answer covers is a fresh probe. Each target
+// address gets at most targetProbes of them per client and at most
+// targetClients probing clients within targetWindow, so no client or
+// group of clients makes the backend hit one address often, whatever
+// ports, names or IDs they vary.
+const (
+	targetProbes  = 6
+	targetClients = 10
+	targetWindow  = 60 * time.Second
+	targetsMax    = 1 << 16
+)
+
+// targetUse is the fresh probes one client sent to a target within
+// targetWindow.
+type targetUse struct {
+	client string
+	probes []time.Time
+}
+
+type targetTable struct {
+	mu sync.Mutex
+	m  map[netip.Addr][]targetUse
+}
+
+var targets = &targetTable{m: map[netip.Addr][]targetUse{}}
+
+// recent drops the probes older than targetWindow, and the clients left
+// without one.
+func recent(uses []targetUse, now time.Time) []targetUse {
+	kept := uses[:0]
+	for _, u := range uses {
+		i := 0
+		for i < len(u.probes) && now.Sub(u.probes[i]) >= targetWindow {
+			i++
+		}
+		if u.probes = u.probes[i:]; len(u.probes) > 0 {
+			kept = append(kept, u)
+		}
 	}
-	return s
+	return kept
+}
+
+// admit charges client one fresh probe of addr. It returns 0 and "" when
+// the probe may run, else the seconds until it may and the limit it hits:
+// "target" for the client's own probes of addr, "server" when other
+// clients fill addr, "busy" when the table is full.
+func (t *targetTable) admit(client string, addr netip.Addr, now time.Time) (int, string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	uses, known := t.m[addr]
+	if !known && len(t.m) >= targetsMax {
+		return 5, "busy"
+	}
+	uses = recent(uses, now)
+	t.m[addr] = uses
+	i := slices.IndexFunc(uses, func(u targetUse) bool { return u.client == client })
+	switch {
+	case i < 0 && len(uses) >= targetClients:
+		// The first client to leave is the one whose newest probe is oldest.
+		leaves := now.Add(targetWindow)
+		for _, u := range uses {
+			if l := u.probes[len(u.probes)-1].Add(targetWindow); l.Before(leaves) {
+				leaves = l
+			}
+		}
+		return secondsUntil(leaves, now), "server"
+	case i < 0:
+		t.m[addr] = append(uses, targetUse{client: client, probes: []time.Time{now}})
+	case len(uses[i].probes) >= targetProbes:
+		return secondsUntil(uses[i].probes[0].Add(targetWindow), now), "target"
+	default:
+		uses[i].probes = append(uses[i].probes, now)
+	}
+	return 0, ""
+}
+
+// sweep drops targets without a probe within targetWindow.
+func (t *targetTable) sweep() {
+	now := time.Now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for a, uses := range t.m {
+		if uses = recent(uses, now); len(uses) == 0 {
+			delete(t.m, a)
+		} else {
+			t.m[a] = uses
+		}
+	}
 }
 
 // -- global in-flight cap ------------------------------------------
@@ -252,14 +381,17 @@ func releaseSlot() { <-inFlight }
 
 // internalNets are the ranges a probe must not reach while filterInternal
 // is set: the checker host itself, its local networks, and addresses that
-// are not unicast on the internet.
+// are not unicast on the internet: documentation, benchmarking, tunnel,
+// segment routing and IPv4-compatible ranges included.
 var internalNets = func() []netip.Prefix {
 	var out []netip.Prefix
 	for _, s := range []string{
 		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
-		"169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16",
-		"198.18.0.0/15", "224.0.0.0/3",
-		"::/127", "64:ff9b:1::/48", "100::/64", "fc00::/7", "fe80::/10",
+		"169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
+		"192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24",
+		"203.0.113.0/24", "224.0.0.0/3",
+		"::/96", "64:ff9b:1::/48", "100::/63", "2001::/23", "2001:db8::/32",
+		"2002::/16", "3fff::/20", "5f00::/16", "fc00::/7", "fe80::/10",
 		"fec0::/10", "ff00::/8",
 	} {
 		out = append(out, netip.MustParsePrefix(s))
@@ -269,8 +401,14 @@ var internalNets = func() []netip.Prefix {
 
 var nat64 = netip.MustParsePrefix("64:ff9b::/96")
 
-// internalTarget reports whether ip lies in internalNets, directly or as
-// the IPv4 address inside an IPv4-mapped or NAT64 address.
+// ownAddrs are the addresses of this host's interfaces, see readInterfaces.
+// Probes never target them: from here they would reach services that the
+// host's firewall keeps from the internet.
+var ownAddrs atomic.Pointer[[]netip.Addr]
+
+// internalTarget reports whether ip lies in internalNets or is one of
+// ownAddrs, directly or as the IPv4 address inside an IPv4-mapped or NAT64
+// address.
 func internalTarget(ip net.IP) bool {
 	a, ok := netip.AddrFromSlice(ip)
 	if !ok {
@@ -280,6 +418,9 @@ func internalTarget(ip net.IP) bool {
 	if nat64.Contains(a) {
 		b := a.As16()
 		a = netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+	}
+	if own := ownAddrs.Load(); own != nil && slices.Contains(*own, a) {
+		return true
 	}
 	for _, p := range internalNets {
 		if p.Contains(a) {

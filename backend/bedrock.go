@@ -43,7 +43,7 @@ func pingBedrock(ctx context.Context, network string, t target) (*ServerInfo, ti
 
 	buf := make([]byte, 4096)
 	var lastErr error
-	for attempt := 0; attempt < bedrockAttempts; attempt++ {
+	for range bedrockAttempts {
 		if ctx.Err() != nil {
 			return nil, 0, ctx.Err()
 		}
@@ -103,12 +103,12 @@ func parsePong(b []byte) (*ServerInfo, error) {
 	info := &ServerInfo{
 		Edition:       get(0).clean(fieldMax),
 		ServerName:    get(1).plain(motdMax),
-		ServerNameRaw: get(1).coded(rawMax),
+		ServerNameRaw: get(1).coded(rawMax, motdMax),
 		Protocol:      get(2).clean(fieldMax),
 		Version:       get(3).clean(fieldMax),
 		ServerID:      get(6).clean(fieldMax),
 		Level:         get(7).plain(fieldMax),
-		LevelRaw:      get(7).coded(rawMax),
+		LevelRaw:      get(7).coded(rawMax, fieldMax),
 		GameMode:      get(8).clean(fieldMax),
 	}
 	online, _ := strconv.Atoi(get(4).clean(fieldMax))

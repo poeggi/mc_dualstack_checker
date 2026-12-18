@@ -35,7 +35,7 @@ Co-developed with Claude, Anthropic's AI assistant.
 
 ## API
 
-The public API is the backend, documented in [docs/api.md](docs/api.md): the endpoints, the result shapes, the 60 s cache, the name lookup rules, the internal-address filter and the limits. Limits apply per IPv4 address or IPv6 /64. At most 8 systems fit in a sliding minute. A 9th waits until the oldest leaves it, at least 7 s. More than 4 health requests within 7 s start a 60 s cooldown. The request budget is 16; 4 tokens come back every 7 s. At most 128 probes and name lookups run at once. Anonymous usage numbers are at `/stats` on the API host.
+The public API is the backend, documented in [docs/api.md](docs/api.md): the endpoints, the result shapes, the 60 s cache, the name lookup rules, the internal-address filter and the limits. Limits apply per IPv4 address or IPv6 /64. At most 8 systems fit in a sliding minute. A 9th waits until the oldest leaves it, at least 7 s. More than 4 health requests within 7 s start a 60 s cooldown. The request budget is 16; 4 tokens come back every 7 s. One server address gets at most 6 new checks per client and new checks from at most 10 clients a minute; past those two, cached answers still come. At most 128 probes and name lookups run at once. Anonymous usage numbers are at `/stats` on the API host.
 
 The page sends its probes straight to the API. The web host keeps one copy of the backend's `/health` for all visitors. A copy older than 7 s is refreshed after the answer has gone out, by one request only: 3 s per try, one retry when there is no answer. No visitor waits for the backend. The deploy keeps the copy.
 
@@ -63,7 +63,7 @@ cd frontend && php -S localhost:8000 api.php
 
 `api.php` doubles as the router of the development server: it answers `api/<endpoint>` and serves the other files, scripts excepted. On the web host, `.htaccess` maps `api/<endpoint>` to it and hides `.php` files by name. Browsers revalidate the page on every load; stylesheet, script and icons are cached for an hour and carry the release as a version stamp in their URLs, so a new release is a new URL. PHP runs there as CGI, which needs `Options +ExecCGI`.
 
-The page's `data-api` attribute and `api.php` point at `http://localhost:8080` by default; the frontend deploy writes the live address into both. The page sends probes to that address from the browser, so the backend must allow the page's origin in `ALLOWED_ORIGINS`.
+The page's `data-api` attribute, its no-JavaScript form and `api.php` point at `http://localhost:8080` by default; the frontend deploy writes the live address into all three. The page sends probes to that address from the browser, so the backend must allow the page's origin in `ALLOWED_ORIGINS`.
 
 The backend listens on `127.0.0.1` only. It does not probe internal addresses. To check a server on the local network, start it with `FILTER_INTERNAL_TARGETS=false`. Local names such as `.lan` still stay unresolved; use the server's IP address.
 
@@ -109,13 +109,13 @@ The backend serves the landing page, the usage page and a `robots.txt` from `bac
 ### Frontend (FTPS to the web host)
 
 Secrets: `FTP_HOST`, `FTP_USER`, `FTP_PASS`.
-Variables: `FTP_TARGET_DIR` (optional, default `./` for an FTP user jailed at the target folder), `MC_BACKEND` (the API URL the page calls; empty disables checks), `LIVE_URL` (optional, the page URL with a trailing slash, verifies the upload).
+Variables: `FTP_TARGET_DIR` (optional, default `./` for an FTP user jailed at the target folder; it must exist and hold only letters, digits and `._-/`), `MC_BACKEND` (the API URL the page calls, `https://` only; empty disables checks), `LIVE_URL` (optional, the page URL with a trailing slash, verifies the upload).
 
 The page paints server icons into a canvas. A Content-Security-Policy on the web host needs no `img-src` entry for them.
 
 For the live check, optionally add the secrets `LIVE_BEDROCK_HOST` (a dual-stack Bedrock server that is always up) and `LIVE_JAVA_HOST` (a Java server that is always up). Without them, those checks are skipped.
 
-The workflow writes `MC_BACKEND` and the release tag into the page and into `api.php` before upload: the footer version, the page's `data-` attributes and the version stamps of its includes. It also writes the newest PHP 8.5 release, from php.net, into `api.php` as the minimum. The deploy stops when php.net gives no answer. CI, the frontend deploy and the backend release refuse a page that includes a local file without a stamp, and a deploy stops when a stamp misses the release.
+The workflow writes `MC_BACKEND` and the release tag into the page and into `api.php` before upload: the footer version, the page's `data-` attributes, the no-JavaScript form and the version stamps of its includes. Prerelease tags such as v2.2.0-rc1 are refused. It also writes the newest PHP 8.5 release, from php.net, into `api.php` as the minimum. The deploy stops when php.net gives no answer. CI, the frontend deploy and the backend release refuse a page that includes a local file without a stamp, and a deploy stops when a stamp misses the release.
 
 ### Release flow
 

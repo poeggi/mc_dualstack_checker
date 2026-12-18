@@ -90,6 +90,7 @@ func answerPing(c net.Conn, r *bufio.Reader) {
 // The status comes late and the Pong at once: the round trip is the time
 // from Ping to Pong.
 func TestPingJavaRTT(t *testing.T) {
+	t.Parallel()
 	tg := fakeJava(t, func(c net.Conn, r *bufio.Reader, _ string) {
 		time.Sleep(300 * time.Millisecond)
 		writeStatus(c, fakeStatus)
@@ -107,6 +108,7 @@ func TestPingJavaRTT(t *testing.T) {
 // Without a matching Pong the round trip is the whole exchange, and the Pong
 // is waited for at most pongWait.
 func TestPingJavaNoPong(t *testing.T) {
+	t.Parallel()
 	for name, after := range map[string]func(net.Conn, *bufio.Reader){
 		"close":   func(net.Conn, *bufio.Reader) {},
 		"silence": func(net.Conn, *bufio.Reader) { time.Sleep(2 * pongWait) },
@@ -238,11 +240,12 @@ func TestParseJavaStatus(t *testing.T) {
 // The player sample keeps at most sampleMax cleaned names; the secure chat
 // rule is passed on only as a boolean.
 func TestParseJavaStatusSample(t *testing.T) {
-	sample := `{"name":"` + string(rune(0xa7)) + `cAlice","id":"1"},{"name":"  "},"bob",{"name":7},{"name":"Carol\u0000"}`
-	for i := 0; i < sampleMax; i++ {
-		sample += `,{"name":"p` + strconv.Itoa(i) + `"}`
+	var sample strings.Builder
+	sample.WriteString(`{"name":"` + string(rune(0xa7)) + `cAlice","id":"1"},{"name":"  "},"bob",{"name":7},{"name":"Carol\u0000"}`)
+	for i := range sampleMax {
+		sample.WriteString(`,{"name":"p` + strconv.Itoa(i) + `"}`)
 	}
-	info, err := parseJavaStatus([]byte(`{"version":{"name":"v"},"players":{"online":1,"max":2,"sample":[` + sample + `]},"enforcesSecureChat":true}`))
+	info, err := parseJavaStatus([]byte(`{"version":{"name":"v"},"players":{"online":1,"max":2,"sample":[` + sample.String() + `]},"enforcesSecureChat":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}

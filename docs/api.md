@@ -6,7 +6,7 @@ NOTE: The live instance at poggensee.it is free to use for non-commercial users 
 
 The web interface sends its probes to the API directly from the browser. It reads the API's health through its web host (see README).
 
-All answers of `/ping` and `/health` are JSON with `Cache-Control: no-store`. Errors are `{"error": "<message>"}` with a 4xx/5xx status. Cross-origin pages can read `Retry-After`. `/ping` and `/health` answer methods other than GET and HEAD with `405`. Other paths answer `404`. The live instance also serves its landing page at `/`.
+All answers of `/ping` and `/health` are JSON with `Cache-Control: no-store`. With `format=text` added, any answer comes as `text/plain` instead, for text browsers that would otherwise offer a download. Errors are `{"error": "<message>"}` with a 4xx/5xx status. Cross-origin pages can read `Retry-After`. `/ping` and `/health` answer methods other than GET and HEAD with `405`. Other paths answer `404`. The live instance also serves its landing page at `/`.
 
 ## `GET /ping`
 
@@ -24,7 +24,7 @@ One probe against one address and port. `edition` defaults to `bedrock`. `info.t
 
 With `ip` (literal IPv4 or IPv6, brackets allowed), the address family follows `ip`. An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) answers `400`; give the IPv4 address instead. Without `ip`, the backend resolves `host` and probes its first public address in `family`: `4` for the A record, `6` for AAAA. The two families never fall back to each other.
 
-`host` is also sent in the Java handshake and as the host of the NetherNet request, since proxies route on it. It is the system name for the limits.
+`host` is also sent in the Java handshake and as the host of the NetherNet request, since proxies route on it. Without `ip` it is the system name for the limits; with `ip`, see Limits.
 
 Java names at port 25565 follow the SRV record `_minecraft._tcp.<host>`, as Java clients do. The backend then looks up and probes the record's target and port, and sends the target in the handshake. Clients send the target at login. Their status ping sends it from Java 26.4 on; older clients send the typed name there. The answer carries `srv`, also for `no_dns` and `dns_error`. Without a usable record, or when the SRV lookup fails or takes longer than 2 s, the name is used as given. Other ports, literal addresses and Bedrock never look up SRV.
 
@@ -32,7 +32,7 @@ Java names at port 25565 follow the SRV record `_minecraft._tcp.<host>`, as Java
 
 `host` must be a DNS name of letters, digits, hyphens and underscores, labels of at most 63 characters, 253 in total; a trailing dot is allowed. Otherwise the request answers `400`, or with `ip` the name is ignored.
 
-Internal addresses in `ip` answer `400`: loopback, unspecified, link-local, RFC 1918, shared (`100.64.0.0/10`), unique local (`fc00::/7`), site-local, multicast and reserved ranges. NAT64 forms of those count as well.
+Internal addresses in `ip` answer `400`: loopback, unspecified, link-local, RFC 1918, shared (`100.64.0.0/10`), unique local (`fc00::/7`), site-local, multicast, documentation, benchmarking, 6to4, Teredo, segment routing, IPv4-compatible and reserved ranges, and the checker host's own addresses. NAT64 forms of those count as well.
 
 Name lookups reveal nothing internal. These answer `no_dns`, exactly like a name without a record:
 
@@ -137,14 +137,18 @@ Counted are `/ping` requests that pass the limits, and unique clients. A client 
 
 Both numbers are split two ways, and each split adds up to the total. `ipv4` and `ipv6` split by the client's address family. `cached` and `fresh` split by cache use. A request is `cached` when its answer is the cached result, the one marked `cached: true`. All other requests are `fresh`. A client is `cached` when it got no fresh answer in that period. Periods counted before this split existed have no `cached` and `fresh`.
 
+`servers` counts the distinct server addresses and ports probed, cached answers included, split by the family of the server's address: a server checked over both families counts once in each. These are HyperLogLog estimates too; no addresses are stored. Periods counted before servers were counted have no `servers`.
+
 ```json
 {
   "updated": "2026-09-25T12:00:01Z",
   "periods": [
     {"start": "2026-09-25T11:59:00Z", "ipv4": {"requests": 7, "clients": 3}, "ipv6": {"requests": 4, "clients": 2},
-     "fresh": {"requests": 6, "clients": 3}, "cached": {"requests": 5, "clients": 2}},
+     "fresh": {"requests": 6, "clients": 3}, "cached": {"requests": 5, "clients": 2},
+     "servers": {"ipv4": 4, "ipv6": 2}},
     {"start": "2026-09-25T11:58:00Z", "ipv4": {"requests": 12, "clients": 5}, "ipv6": {"requests": 0, "clients": 0},
-     "fresh": {"requests": 12, "clients": 5}, "cached": {"requests": 0, "clients": 0}}
+     "fresh": {"requests": 12, "clients": 5}, "cached": {"requests": 0, "clients": 0},
+     "servers": {"ipv4": 3, "ipv6": 0}}
   ]
 }
 ```
@@ -153,19 +157,24 @@ Both numbers are split two ways, and each split adds up to the total. `ipv4` and
 
 Probe results are cached for 60 seconds per `edition`, address, `port`, `host` and `id`, online and offline alike. Proxies answer per name, and servers with connection IDs answer only the right ID, so a result is never shared across names or IDs. Concurrent identical probes are coalesced into one. Cached answers carry `cached: true`; `age_s` is always present, 0 for a fresh probe.
 
+Name lookups are cached for 60 seconds per name and family, SRV records per name. Missing records are cached too; failed lookups and timeouts are not.
+
 ## Limits
 
 Per client address: an IPv4 address, or the /64 of an IPv6 address. Callers are charged for their own address, so visitors of the web interface for theirs.
 
-- **Distinct systems.** At most 8 different systems within a sliding 60 second window. A system is the `host` given, or the literal address. Both families and all port fallbacks of one check count once. A system stays in the window for 60 seconds after its latest check. A 9th system blocks the client until the oldest one leaves the window, but at least 7 seconds.
+- **Distinct systems.** At most 8 different systems within a sliding 60 second window. A system is the `host` given, or the literal address. With both `ip` and `host`, it is the `host` only when a lookup within the last 2 minutes found the name at that address; otherwise it is the address. Both families and all port fallbacks of one check count once. A system stays in the window for 60 seconds after its latest check. A 9th system blocks the client until the oldest one leaves the window, but at least 7 seconds.
+- **New checks per server address.** A probe that no cached answer covers is a new check. At most 6 new checks of one address within 60 seconds, whatever `port`, `host` or `id`. Over it: `429` with `Retry-After` for this request only; cached answers still come.
 - **Health.** More than 4 `/health` requests within 7 seconds start a 60 second cooldown.
 - **Request budget.** 16 requests; 4 come back together every 7 seconds. Over it: `429` with `Retry-After` naming the seconds until the next 4 arrive.
 
 While a client is blocked, every valid request answers `429` with `Retry-After`. The JSON `error` names the limit.
 
-Global: at most 128 probes and name lookups in flight. Above that the backend answers `503` with `Retry-After: 5` instead of queueing.
+Per server address, across all clients: at most 10 clients start new checks of one address within 60 seconds. An 11th gets `429` with `Retry-After` for its new checks; cached answers still come. Together with the limit above, no address gets more than 60 new checks a minute, however many clients ask.
 
-At most 10000 clients and 10000 cached results are kept. Beyond that, new clients share one set of limits. Probes then run uncached.
+Global: at most 128 probes and name lookups in flight. Above that the backend answers `503` with `Retry-After: 5` instead of queueing. The same `503` comes when 65536 server addresses are already being tracked.
+
+At most 65536 clients are kept. A new client then replaces the longest idle of 64 clients picked at random that are not blocked. Only when none of them is free do new clients share one set of limits. At most 10000 cached results are kept; beyond that, probes run uncached.
 
 ## Running your own
 

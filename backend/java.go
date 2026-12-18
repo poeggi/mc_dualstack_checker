@@ -164,7 +164,7 @@ func pingPong(conn net.Conn, r *bufio.Reader, deadline time.Time) (time.Duration
 // every other byte "%XX".
 func formEscape(s string) string {
 	var b strings.Builder
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		switch c := s[i]; {
 		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', strings.IndexByte(".-*_", c) >= 0:
 			b.WriteByte(c)
@@ -194,12 +194,12 @@ func parseJavaStatus(raw []byte) (*ServerInfo, error) {
 	_ = json.Unmarshal(st.Version, &version)
 	_ = json.Unmarshal(st.Players, &players)
 
-	desc := parseChat(st.Description, 0)
+	desc := parseChat(st.Description)
 	info := &ServerInfo{
 		Edition: "Java",
 		Version: jsonString(version.Name).plain(fieldMax),
 		MOTD:    desc.visible().plain(motdMax),
-		MOTDRaw: desc.legacy().coded(rawMax),
+		MOTDRaw: desc.legacy().coded(rawMax, motdMax),
 		Icon:    serverIcon(jsonString(st.Favicon)),
 		Contact: jsonString(st.Contact).clean(motdMax),
 	}
@@ -288,7 +288,7 @@ func appendVarint(b []byte, v int) []byte {
 
 func readVarint(r *bufio.Reader) (int, error) {
 	var result uint32
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		c, err := r.ReadByte()
 		if err != nil {
 			return 0, err

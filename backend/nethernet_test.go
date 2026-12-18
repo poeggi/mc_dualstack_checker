@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const joinStatus = `{"name":"Dedicated Server","protocol":2193,"version":"1.26.52","level":"Bedrock level","players":1,"maxPlayers":10,"gameType":1}`
@@ -136,4 +137,52 @@ func (l tlsOnly) Accept() (net.Conn, error) {
 		return nil, err
 	}
 	return quietConn{tls.Server(c, l.cfg)}, nil
+}
+
+// A server that answers plain HTTP with a 404 and then never answers the
+// TLS handshake must not hold the probe's connection after its time limit.
+func TestPingNetherNetTLSStall(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var stalled atomic.Int32
+	go func() {
+		for n := 0; ; n++ {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				buf := make([]byte, 4096)
+				if n == 0 {
+					_, _ = c.Read(buf)
+					_, _ = c.Write([]byte("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+					return
+				}
+				stalled.Add(1)
+				defer stalled.Add(-1)
+				for {
+					if _, err := c.Read(buf); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), pingTimeout)
+	defer cancel()
+	if _, _, err := pingNetherNet(ctx, "tcp4", joinTarget(t, ln.Addr().String())); err == nil {
+		t.Fatal("stalled TLS answered")
+	}
+	deadline := time.Now().Add(javaIOTimeout + time.Second)
+	for stalled.Load() != 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := stalled.Load(); n != 0 {
+		t.Fatalf("%d connection(s) still open after the time limit", n)
+	}
 }

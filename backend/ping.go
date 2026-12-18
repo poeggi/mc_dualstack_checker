@@ -6,6 +6,7 @@ import (
 	"context"
 	"log"
 	"maps"
+	"math"
 	"net"
 	"slices"
 	"strings"
@@ -48,8 +49,14 @@ type ServerInfo struct {
 	weak bool
 }
 
-// count is a player count as ServerInfo holds it.
-func count(n int) *int { return &n }
+// count is a player count as ServerInfo holds it, nil when n is no count:
+// negative or beyond what the game's 32-bit counters hold.
+func count(n int) *int {
+	if n < 0 || n > math.MaxInt32 {
+		return nil
+	}
+	return &n
+}
 
 // SRVTarget is where a Java SRV record sends clients.
 type SRVTarget struct {

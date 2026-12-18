@@ -14,6 +14,10 @@ const (
 	// Real descriptions nest a few levels; each level parses its subtree
 	// again, so deep nesting would cost depth times size.
 	maxChatDepth = 16
+	// Components read from one description. Real ones have a few dozen;
+	// past this many, more text could not reach an answer, and parsed
+	// components take far more memory than their JSON.
+	maxChatComponents = rawMax
 	// Text built from a description stops growing here; answers keep far
 	// less.
 	chatTextMax = 32 << 10
@@ -32,14 +36,22 @@ type chatComponent struct {
 
 // parseChat reads a text component: a string, an object, or an array whose
 // first element is the parent of the others. Components nested deeper than
-// maxChatDepth are left out, and so are fields of the wrong type. A
-// component without text of its own, such as translate or object, shows its
-// fallback, else nothing.
-func parseChat(raw json.RawMessage, depth int) *chatComponent {
+// maxChatDepth are left out, and so are fields of the wrong type, and all
+// components past maxChatComponents. A component without text of its own,
+// such as translate or object, shows its fallback, else nothing.
+func parseChat(raw json.RawMessage) *chatComponent {
+	left := maxChatComponents
+	return parseComponent(raw, 0, &left)
+}
+
+// parseComponent reads one component at depth; left counts down the
+// components still allowed.
+func parseComponent(raw json.RawMessage, depth int, left *int) *chatComponent {
 	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || depth > maxChatDepth {
+	if len(raw) == 0 || depth > maxChatDepth || *left <= 0 {
 		return nil
 	}
+	*left--
 	switch raw[0] {
 	case '"':
 		var s tainted
@@ -52,9 +64,9 @@ func parseChat(raw json.RawMessage, depth int) *chatComponent {
 		if json.Unmarshal(raw, &list) != nil || len(list) == 0 {
 			return nil
 		}
-		c := parseChat(list[0], depth+1)
+		c := parseComponent(list[0], depth+1, left)
 		if c != nil {
-			c.extra = append(c.extra, parseChildren(list[1:], depth)...)
+			c.extra = append(c.extra, parseChildren(list[1:], depth, left)...)
 		}
 		return c
 	case '{':
@@ -78,7 +90,7 @@ func parseChat(raw json.RawMessage, depth int) *chatComponent {
 			text: obj.Text,
 			style: chatStyle{color: obj.Color, bold: obj.Bold, italic: obj.Italic, underlined: obj.Underlined,
 				strikethrough: obj.Strikethrough, obfuscated: obj.Obfuscated},
-			extra: parseChildren(obj.Extra, depth),
+			extra: parseChildren(obj.Extra, depth, left),
 		}
 		if c.text == "" && obj.Translate != "" {
 			c.text = obj.Fallback
@@ -89,10 +101,10 @@ func parseChat(raw json.RawMessage, depth int) *chatComponent {
 }
 
 // parseChildren reads the children of a component at depth.
-func parseChildren(list []json.RawMessage, depth int) []*chatComponent {
+func parseChildren(list []json.RawMessage, depth int, left *int) []*chatComponent {
 	var out []*chatComponent
 	for _, e := range list {
-		if c := parseChat(e, depth+1); c != nil {
+		if c := parseComponent(e, depth+1, left); c != nil {
 			out = append(out, c)
 		}
 	}
@@ -177,14 +189,15 @@ var chatColors = map[string]byte{
 // codes is the reset plus the legacy codes that set st.
 func (st chatStyle) codes() string {
 	const sect = "\u00a7"
-	out := sect + "r"
+	var out strings.Builder
+	out.WriteString(sect + "r")
 	if c, ok := chatColors[st.color]; ok {
-		out += sect + string(c)
+		out.WriteString(sect + string(c))
 	} else if len(st.color) == 7 && st.color[0] == '#' {
 		if _, err := strconv.ParseUint(st.color[1:], 16, 32); err == nil {
-			out += sect + "x"
+			out.WriteString(sect + "x")
 			for _, d := range strings.ToLower(st.color[1:]) {
-				out += sect + string(d)
+				out.WriteString(sect + string(d))
 			}
 		}
 	}
@@ -193,8 +206,8 @@ func (st chatStyle) codes() string {
 		code string
 	}{{st.bold, "l"}, {st.italic, "o"}, {st.underlined, "n"}, {st.strikethrough, "m"}, {st.obfuscated, "k"}} {
 		if f.on != nil && *f.on {
-			out += sect + f.code
+			out.WriteString(sect + f.code)
 		}
 	}
-	return out
+	return out.String()
 }

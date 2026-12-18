@@ -54,7 +54,7 @@ host_health() {
     printf '%s\n' "$h" | sed '1,/^$/d'
 }
 # Requests to /ping and /health are charged to this runner's address. The
-# API's budget is 8, refilled by 2 every 7 s, so they are paced at one per
+# API's budget is 16, refilled by 4 every 7 s, so they are paced at one per
 # 4 s: paced <label> <command...> is check after a pause.
 paced() { sleep 4; check "$@"; }
 # address <family>: the address the API probes for HOST in that family
@@ -83,6 +83,7 @@ if [ -n "$WEB" ]; then
     check "no probe relay -> 404"   is "$WEB/api/ping?ip=192.0.2.1&port=1" 404
     check "unknown endpoint -> 404" is "$WEB/api/nope" 404
     check "scripts hidden by name"  is "$WEB/api.php" 404
+    check "scripts hidden by encoded name" is "$WEB/api%2ephp/backend-health" 404
     check "health copy hidden"      is "$WEB/.health.json" 404
 else
     skip "web interface: WEB is not set"
@@ -120,7 +121,7 @@ if [ -n "$API" ]; then
     else
         skip "java: LIVE_JAVA_HOST is not set"
     fi
-    paced "ping: offline target"        json "$API/ping?ip=192.0.2.1&port=1&edition=java" "d['state'] == 'offline'"
+    paced "ping: offline target"        json "$API/ping?ip=1.1.1.1&port=1&edition=java" "d['state'] == 'offline'"
     check "ping: invalid ip -> 400"     is "$API/ping?ip=nope&port=1" 400
     check "ping: invalid port -> 400"   is "$API/ping?ip=192.0.2.1&port=70000" 400
     if [ -n "$WEB" ]; then

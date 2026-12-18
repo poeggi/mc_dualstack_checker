@@ -9,6 +9,8 @@
 //
 // Also the router for the built-in development server: other paths are
 // served as files, scripts excepted.
+declare(strict_types=1);
+
 ini_set('display_errors', '0');
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH) ?: '';
 if (PHP_SAPI === 'cli-server' && !preg_match('#/api/[^/]+$#', $path) && !str_ends_with($path, '.php')) {
@@ -45,9 +47,12 @@ const HEALTH_LOCK  = __DIR__ . '/.health.lock';
 function backend(string $endpoint): array {
     $ch = curl_init(rtrim(MC_BACKEND, '/') . '/' . $endpoint);
     curl_setopt_array($ch, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT        => BACKEND_TIMEOUT,
-        CURLOPT_USERAGENT      => 'mc_dualstack_check/' . MC_VERSION . ' (https://www.poggensee.it/mc_dualstack_check/)',
+        CURLOPT_RETURNTRANSFER    => true,
+        CURLOPT_TIMEOUT           => BACKEND_TIMEOUT,
+        // The copy is served to every visitor; a health answer is tiny.
+        CURLOPT_MAXFILESIZE_LARGE => 1 << 20,
+        CURLOPT_PROTOCOLS_STR     => 'http,https',
+        CURLOPT_USERAGENT         => 'mc_dualstack_check/' . MC_VERSION . ' (https://www.poggensee.it/mc_dualstack_check/)',
     ]);
     $retry  = null;
     curl_setopt($ch, CURLOPT_HEADERFUNCTION, function ($ch, $line) use (&$retry) {
@@ -58,7 +63,7 @@ function backend(string $endpoint): array {
     });
     $raw    = curl_exec($ch);
     $status = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    if ($raw === false || json_decode($raw) === null) {
+    if ($raw === false || !json_validate($raw)) {
         return [0, null, null];
     }
     return [$status, $raw, $retry];
@@ -135,7 +140,8 @@ function fail(int $code, string $msg): never {
 if (version_compare(PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . '.' . PHP_RELEASE_VERSION, MC_PHP_MIN, '<')) {
     fail(500, 'PHP ' . MC_PHP_MIN . ' or newer required');
 }
-if (basename($path) !== 'backend-health') {
+// The raw path, so an encoded script name such as api%2ephp never matches.
+if (!preg_match('#/api/backend-health$#', $path)) {
     fail(404, 'unknown endpoint');
 }
 if (MC_BACKEND === '') {

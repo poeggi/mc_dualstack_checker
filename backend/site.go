@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -74,7 +75,9 @@ var siteFiles = func() map[string]siteFile {
 	return files
 }()
 
-// secured sets the headers every answer carries.
+// secured sets the headers every answer carries. With format=text the
+// answer is sent as plain text, which text browsers show instead of
+// offering a download.
 func secured(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -82,8 +85,24 @@ func secured(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", csp)
+		if r.URL.Query().Get("format") == "text" {
+			w = plainText{w}
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// plainText sends its answer as plain text, whatever type the handler set.
+type plainText struct{ http.ResponseWriter }
+
+func (p plainText) WriteHeader(code int) {
+	p.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	p.ResponseWriter.WriteHeader(code)
+}
+
+func (p plainText) Write(b []byte) (int, error) {
+	p.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	return p.ResponseWriter.Write(b)
 }
 
 // siteHandler serves the pages and the usage numbers. Browsers revalidate
@@ -121,10 +140,7 @@ func siteHandler(statsDir string) http.HandlerFunc {
 
 // serveUsage serves one published usage file, see stats.go.
 func serveUsage(w http.ResponseWriter, r *http.Request, statsDir, name string) {
-	known := false
-	for _, k := range periodKinds {
-		known = known || name == k.name+".json"
-	}
+	known := slices.ContainsFunc(periodKinds, func(k periodKind) bool { return name == k.name+".json" })
 	if !known || statsDir == "" {
 		httpError(w, http.StatusNotFound, "unknown endpoint")
 		return

@@ -3,7 +3,9 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,11 +13,61 @@ import (
 	"time"
 )
 
+// Queried servers count each address and port once, by the server's
+// family, whatever the client's family; requests without a probe count
+// no server.
+func TestUsageServers(t *testing.T) {
+	u := newUsage()
+	t0 := time.Date(2026, 12, 18, 12, 0, 30, 0, time.UTC)
+	v4 := netip.MustParseAddrPort("198.51.100.7:19132")
+	u.add(t0, sample{false, false, "198.51.100.1", v4})
+	u.add(t0, sample{true, true, "2001:db8::/64", v4})
+	u.add(t0, sample{false, false, "198.51.100.1", netip.MustParseAddrPort("198.51.100.7:19133")})
+	u.add(t0, sample{false, false, "198.51.100.1", netip.MustParseAddrPort("[2001:db8::7]:19133")})
+	u.add(t0, sample{false, false, "198.51.100.2", netip.AddrPort{}})
+
+	u.roll(t0.Add(time.Minute))
+	if m := u.Series["minutes"].Done[0]; m.Servers == nil || *m.Servers != (servers{2, 1}) {
+		t.Fatalf("servers %+v", m.Servers)
+	}
+	if !strings.Contains(string(u.public("minutes", t0)), `"servers":{"ipv4":2,"ipv6":1}`) {
+		t.Fatalf("published %s", u.public("minutes", t0))
+	}
+}
+
+// State kept by a backend that did not count servers: the running periods
+// publish no servers, the next ones do.
+func TestUsageServersAfterUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	u := newUsage()
+	t0 := time.Now().UTC().Truncate(time.Minute)
+	u.add(t0, sample{false, false, "198.51.100.1", netip.AddrPort{}})
+	for _, s := range u.Series {
+		s.Servers, s.Cur.Servers = [2]sketch{}, nil
+	}
+	kept, _ := json.Marshal(u)
+	if err := os.WriteFile(filepath.Join(dir, statsPrivate), kept, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	v := loadUsage(dir)
+	v.add(t0, sample{false, false, "198.51.100.1", netip.MustParseAddrPort("198.51.100.7:19132")})
+	v.roll(t0.Add(time.Minute))
+	if m := v.Series["minutes"].Done[0]; m.Servers != nil {
+		t.Fatalf("minute counted before the upgrade has servers %+v", m.Servers)
+	}
+	v.add(t0.Add(time.Minute), sample{false, false, "198.51.100.1", netip.MustParseAddrPort("198.51.100.7:19132")})
+	v.roll(t0.Add(2 * time.Minute))
+	if m := v.Series["minutes"].Done[0]; m.Servers == nil || *m.Servers != (servers{1, 0}) {
+		t.Fatalf("next minute servers %+v", m.Servers)
+	}
+}
+
 func TestSketchEstimate(t *testing.T) {
 	u := newUsage()
 	for _, n := range []int{1, 14, 500, 20000} {
 		s := newSketch()
-		for i := 0; i < n; i++ {
+		for i := range n {
 			s.add(u.hash(fmt.Sprintf("198.51.%d.%d", i/256, i%256)))
 			s.add(u.hash(fmt.Sprintf("198.51.%d.%d", i/256, i%256)))
 		}
@@ -29,9 +81,9 @@ func TestSketchEstimate(t *testing.T) {
 func TestUsageRoll(t *testing.T) {
 	u := newUsage()
 	t0 := time.Date(2026, 9, 25, 12, 0, 30, 0, time.UTC)
-	u.add(t0, sample{false, false, "198.51.100.1"})
-	u.add(t0, sample{false, false, "198.51.100.1"})
-	u.add(t0, sample{true, false, "2001:db8::/64"})
+	u.add(t0, sample{false, false, "198.51.100.1", netip.AddrPort{}})
+	u.add(t0, sample{false, false, "198.51.100.1", netip.AddrPort{}})
+	u.add(t0, sample{true, false, "2001:db8::/64", netip.AddrPort{}})
 	clear(u.rolled)
 
 	u.roll(t0.Add(time.Minute))
@@ -43,7 +95,7 @@ func TestUsageRoll(t *testing.T) {
 		t.Fatalf("rolled %v, hours %+v", u.rolled, u.Series["hours"].Done)
 	}
 
-	u.add(t0.Add(3*time.Minute), sample{false, false, "198.51.100.2"})
+	u.add(t0.Add(3*time.Minute), sample{false, false, "198.51.100.2", netip.AddrPort{}})
 	m = u.Series["minutes"].Done
 	if len(m) != 3 || m[0].IPv4.Requests != 0 || m[2].IPv4 != (counts{2, 1}) {
 		t.Fatalf("minutes after 3 min: %+v", m)
@@ -59,10 +111,10 @@ func TestUsageRoll(t *testing.T) {
 func TestUsageCacheSplit(t *testing.T) {
 	u := newUsage()
 	t0 := time.Date(2026, 9, 25, 12, 0, 30, 0, time.UTC)
-	u.add(t0, sample{false, false, "198.51.100.1"})
-	u.add(t0, sample{false, true, "198.51.100.1"})
-	u.add(t0, sample{false, true, "198.51.100.2"})
-	u.add(t0, sample{true, false, "2001:db8::/64"})
+	u.add(t0, sample{false, false, "198.51.100.1", netip.AddrPort{}})
+	u.add(t0, sample{false, true, "198.51.100.1", netip.AddrPort{}})
+	u.add(t0, sample{false, true, "198.51.100.2", netip.AddrPort{}})
+	u.add(t0, sample{true, false, "2001:db8::/64", netip.AddrPort{}})
 
 	u.roll(t0.Add(time.Minute))
 	m := u.Series["minutes"].Done[0]
@@ -88,7 +140,7 @@ func TestUsageCacheSplitAfterUpgrade(t *testing.T) {
 	}
 	u := newUsage()
 	t0 := time.Now().UTC().Truncate(time.Minute)
-	u.add(t0, sample{false, false, "198.51.100.1"})
+	u.add(t0, sample{false, false, "198.51.100.1", netip.AddrPort{}})
 	for _, s := range u.Series {
 		s.Fresh, s.Cur.Fresh, s.Cur.Cached = nil, nil, nil
 	}
@@ -98,8 +150,8 @@ func TestUsageCacheSplitAfterUpgrade(t *testing.T) {
 	if s := v.Series["minutes"]; len(s.Fresh) != hllM || s.Cur.Fresh != nil || s.Cur.Cached != nil {
 		t.Fatalf("reloaded minutes %+v", s.Cur)
 	}
-	v.add(t0, sample{false, true, "198.51.100.2"})
-	v.add(t0.Add(time.Minute), sample{false, true, "198.51.100.2"})
+	v.add(t0, sample{false, true, "198.51.100.2", netip.AddrPort{}})
+	v.add(t0.Add(time.Minute), sample{false, true, "198.51.100.2", netip.AddrPort{}})
 	m := v.Series["minutes"].Done[0]
 	if m.IPv4 != (counts{2, 2}) || m.Fresh != nil || m.Cached != nil {
 		t.Fatalf("unsplit minute %+v", m)
@@ -116,8 +168,8 @@ func TestUsageCacheSplitAfterUpgrade(t *testing.T) {
 func TestUsageGapAfterDowntime(t *testing.T) {
 	u := newUsage()
 	t0 := time.Date(2026, 9, 25, 0, 0, 30, 0, time.UTC)
-	for i := 0; i < 72; i++ {
-		u.add(t0.Add(time.Duration(i)*time.Hour), sample{false, false, "198.51.100.1"})
+	for i := range 72 {
+		u.add(t0.Add(time.Duration(i)*time.Hour), sample{false, false, "198.51.100.1", netip.AddrPort{}})
 	}
 	last := t0.Add(71 * time.Hour)
 
@@ -150,7 +202,7 @@ func TestUsageSurvivesRestart(t *testing.T) {
 	}
 	u := newUsage()
 	now := time.Now()
-	u.add(now, sample{false, false, "198.51.100.1"})
+	u.add(now, sample{false, false, "198.51.100.1", netip.AddrPort{}})
 	u.publish(dir, now)
 
 	v := loadUsage(dir)
@@ -174,5 +226,31 @@ func TestUsageSurvivesRestart(t *testing.T) {
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 {
 		t.Fatalf("files left in the directory: %v", entries)
+	}
+}
+
+// A state file with impossible values is cut back or started afresh.
+func TestUsageLoadBounds(t *testing.T) {
+	dir := t.TempDir()
+	u := newUsage()
+	now := time.Now()
+	u.add(now, sample{false, false, "198.51.100.1", netip.AddrPort{}})
+	u.Series["minutes"].Done = make([]bucket, 1000)
+	u.Series["hours"].Sketch[0][0] = 200
+	u.Series["days"].Cur.Start = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
+	kept, _ := json.Marshal(u)
+	if err := os.WriteFile(filepath.Join(dir, statsPrivate), kept, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	v := loadUsage(dir)
+	if n := len(v.Series["minutes"].Done); n != 60 {
+		t.Errorf("minutes kept %d finished periods", n)
+	}
+	if v.Series["hours"].Sketch[0][0] != 0 {
+		t.Error("impossible register kept")
+	}
+	if v.Series["days"] != nil {
+		t.Error("ancient running day kept")
 	}
 }

@@ -29,8 +29,15 @@ func (t tainted) clean(max int) string {
 // plain is clean text without formatting codes.
 func (t tainted) plain(max int) string { return clip(stripFormatting(t.clean(len(t))), max) }
 
-// coded is clean text with its formatting codes, "" when it has none.
-func (t tainted) coded(max int) string { return formatted(t.clean(max)) }
+// coded is clean text with its formatting codes, "" when it has none or
+// when its plain text is longer than visible: then the plain form, cut to
+// visible, is all there is to show.
+func (t tainted) coded(max, visible int) string {
+	if len(t.plain(len(t))) > visible {
+		return ""
+	}
+	return formatted(t.clean(max))
+}
 
 // Longest server text kept. Status pages show a two-line MOTD; the other
 // fields are short names and numbers. Colour codes can take more room than

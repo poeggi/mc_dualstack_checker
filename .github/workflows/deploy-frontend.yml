@@ -45,7 +45,12 @@ jobs:
         run: |
           for v in "$MC_BACKEND" "$VERSION"; do
             case "$v" in *[\'\"\\\&\|\<\>]*) echo "unexpected character in a config value" >&2; exit 1 ;; esac
+            [ "$(printf '%s' "$v" | wc -l)" -eq 0 ] || { echo "line break in a config value" >&2; exit 1; }
           done
+          # api.php fetches from it: no other scheme, no local files.
+          case "$MC_BACKEND" in "" | https://*) ;; *) echo "MC_BACKEND must start with https://" >&2; exit 1 ;; esac
+          # Like the backend image: prereleases such as v2.2.0-rc1 do not go live.
+          case "$VERSION" in v*[!0-9.]*) echo "not a release tag: $VERSION" >&2; exit 1 ;; esac
           API=${MC_BACKEND%/}
           # api.php refuses PHP older than the newest release of the branch
           # its MC_PHP_MIN names.
@@ -57,6 +62,7 @@ jobs:
             echo "local include without a version stamp" >&2; exit 1
           fi
           sed -e "s|data-api=\"[^\"]*\"|data-api=\"$API\"|" \
+              -e "s|action=\"[^\"]*/ping\"|action=\"$API/ping\"|" \
               -e "s|data-version=\"[^\"]*\"|data-version=\"$VERSION\"|" \
               -e "s|id=\"version\">[^<]*<|id=\"version\">$VERSION<|" \
               -e "s|?v=[^\"]*\"|?v=$VERSION\"|g" frontend/index.html > frontend/index.html.new
@@ -66,6 +72,7 @@ jobs:
               -e "s|^define('MC_PHP_MIN', '[^']*');|define('MC_PHP_MIN', '$PHP_MIN');|" frontend/api.php > frontend/api.php.new
           mv frontend/api.php.new frontend/api.php
           grep -F "<body data-api=\"$API\" data-version=\"$VERSION\">" frontend/index.html
+          grep -F "action=\"$API/ping\"" frontend/index.html
           grep -F "define('MC_BACKEND', '$API');" frontend/api.php
           grep -F "define('MC_VERSION', '$VERSION');" frontend/api.php
           grep -F "define('MC_PHP_MIN', '$PHP_MIN');" frontend/api.php
@@ -88,12 +95,20 @@ jobs:
           LFTP_PASSWORD: ${{ secrets.FTP_PASS }}
           TARGET: ${{ vars.FTP_TARGET_DIR }}
           DRY: ${{ inputs.dry_run == true && '--dry-run' || '' }}
+        # lftp reads the folder as part of its command text, and the mirror
+        # deletes: only plain path characters, no option, no parent folder.
+        # The folder must exist.
         run: |
+          case "$TARGET" in
+            -* | *..* | *[!A-Za-z0-9._/-]*)
+              echo "FTP_TARGET_DIR may hold only letters, digits and . _ - /, no leading - and no .." >&2; exit 1 ;;
+          esac
           lftp --env-password -u "$FTP_USER" "$FTP_HOST" -e "
             set ssl:verify-certificate yes; set ftp:ssl-force true;
             set ftp:ssl-protect-data true; set net:timeout 20; set net:max-retries 2;
             set cmd:fail-exit on;
-            mirror -R --delete --verbose --exclude-glob .health* $DRY frontend/ ${TARGET:-./};
+            cd ${TARGET:-./};
+            mirror -R --delete --verbose --exclude-glob .health* $DRY frontend/ ./;
             bye"
 
       - name: verify live

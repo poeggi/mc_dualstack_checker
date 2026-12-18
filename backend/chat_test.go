@@ -10,11 +10,19 @@ import (
 
 func TestChatDepth(t *testing.T) {
 	raw := `"x"`
-	for i := 0; i < 1000; i++ {
+	for range 1000 {
 		raw = `{"text":"a","extra":[` + raw + `]}`
 	}
-	if got := string(parseChat(json.RawMessage(raw), 0).visible()); got != strings.Repeat("a", maxChatDepth+1) {
+	if got := string(parseChat(json.RawMessage(raw)).visible()); got != strings.Repeat("a", maxChatDepth+1) {
 		t.Errorf("parseChat kept %d levels, want %d", len(got), maxChatDepth+1)
+	}
+}
+
+// A description of many tiny components keeps at most maxChatComponents.
+func TestChatComponents(t *testing.T) {
+	raw := `{"text":"","extra":[` + strings.Repeat(`{"text":"a"},`, 3*maxChatComponents) + `"b"]}`
+	if got := len(parseChat(json.RawMessage(raw)).visible()); got != maxChatComponents-1 {
+		t.Errorf("parseChat kept %d children, want %d", got, maxChatComponents-1)
 	}
 }
 
@@ -30,7 +38,7 @@ func TestLegacyChat(t *testing.T) {
 	} {
 		raw := strings.ReplaceAll(c.raw, s, "\u00a7")
 		want := strings.ReplaceAll(c.want, s, "\u00a7")
-		if got := string(parseChat(json.RawMessage(raw), 0).legacy()); got != want {
+		if got := string(parseChat(json.RawMessage(raw)).legacy()); got != want {
 			t.Errorf("%s: %q, want %q", c.name, got, want)
 		}
 	}

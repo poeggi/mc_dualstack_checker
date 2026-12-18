@@ -20,8 +20,10 @@ import (
 	"log"
 	"math"
 	"math/bits"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -37,6 +39,12 @@ const (
 type sketch []byte
 
 func newSketch() sketch { return make(sketch, hllM) }
+
+// valid reports whether s can be a sketch: hllM registers, none above the
+// highest rank add can set.
+func (s sketch) valid() bool {
+	return len(s) == hllM && !slices.ContainsFunc(s, func(r byte) bool { return r > 64-hllP+1 })
+}
 
 func (s sketch) add(h uint64) {
 	i := h >> (64 - hllP)
@@ -67,29 +75,46 @@ type counts struct {
 	Clients  uint64 `json:"clients"`
 }
 
+// servers counts the distinct server addresses and ports probed, by the
+// family of the server's address.
+type servers struct {
+	IPv4 uint64 `json:"ipv4"`
+	IPv6 uint64 `json:"ipv6"`
+}
+
 // bucket is one period. Fresh and Cached split its requests by whether the
 // answer came from the result cache. Cached clients are those without a
-// fresh answer. Both are nil when the period was not counted in full.
+// fresh answer. Those two and Servers are nil when the period was not
+// counted in full.
 type bucket struct {
-	Start  time.Time `json:"start"`
-	IPv4   counts    `json:"ipv4"`
-	IPv6   counts    `json:"ipv6"`
-	Fresh  *counts   `json:"fresh,omitempty"`
-	Cached *counts   `json:"cached,omitempty"`
+	Start   time.Time `json:"start"`
+	IPv4    counts    `json:"ipv4"`
+	IPv6    counts    `json:"ipv6"`
+	Fresh   *counts   `json:"fresh,omitempty"`
+	Cached  *counts   `json:"cached,omitempty"`
+	Servers *servers  `json:"servers,omitempty"`
 }
 
 func newBucket(start time.Time) bucket {
-	return bucket{Start: start, Fresh: &counts{}, Cached: &counts{}}
+	return bucket{Start: start, Fresh: &counts{}, Cached: &counts{}, Servers: &servers{}}
 }
 
 // series is one kind of period: the running bucket with its sketches of
-// clients per family and of clients with a fresh answer, and the finished
-// buckets, newest first.
+// clients per family, of clients with a fresh answer and of servers per
+// family, and the finished buckets, newest first.
 type series struct {
-	Cur    bucket
-	Sketch [2]sketch
-	Fresh  sketch
-	Done   []bucket
+	Cur     bucket
+	Sketch  [2]sketch
+	Fresh   sketch
+	Servers [2]sketch
+	Done    []bucket
+}
+
+// newSketches gives s empty sketches for a new running bucket.
+func (s *series) newSketches() {
+	s.Sketch = [2]sketch{newSketch(), newSketch()}
+	s.Fresh = newSketch()
+	s.Servers = [2]sketch{newSketch(), newSketch()}
 }
 
 type periodKind struct {
@@ -119,19 +144,23 @@ type usage struct {
 	dirty  bool
 }
 
+// sample is one answered probe request: the client's family and key,
+// whether the answer was cached, and the server probed, invalid when none
+// was.
 type sample struct {
 	v6     bool
 	cached bool
 	key    string
+	server netip.AddrPort
 }
 
 var samples = make(chan sample, 1024)
 
 // countPing hands one answered probe request to the stats worker. It never
 // waits: when the worker is behind, the sample is dropped.
-func countPing(client string, cached bool) {
+func countPing(client string, cached bool, server netip.AddrPort) {
 	select {
-	case samples <- sample{strings.Contains(client, ":"), cached, client}:
+	case samples <- sample{strings.Contains(client, ":"), cached, client, server}:
 	default:
 	}
 }
@@ -157,19 +186,29 @@ func loadUsage(dir string) *usage {
 		return u
 	}
 	u.Salt = kept.Salt
+	now := time.Now()
 	for _, k := range periodKinds {
 		s := kept.Series[k.name]
-		if s == nil {
+		// A running period that starts in the future, or so far back that
+		// catching up would take long, starts this kind afresh.
+		if s == nil || s.Cur.Start.After(now) || s.Cur.Start.Before(now.AddDate(-2, 0, 0)) {
 			continue
 		}
+		if len(s.Done) > k.keep {
+			s.Done = s.Done[:k.keep]
+		}
 		for f := range s.Sketch {
-			if len(s.Sketch[f]) != hllM {
+			if !s.Sketch[f].valid() {
 				s.Sketch[f] = newSketch()
 			}
 		}
-		if len(s.Fresh) != hllM || s.Cur.Fresh == nil || s.Cur.Cached == nil {
+		if !s.Fresh.valid() || s.Cur.Fresh == nil || s.Cur.Cached == nil {
 			s.Fresh = newSketch()
 			s.Cur.Fresh, s.Cur.Cached = nil, nil
+		}
+		if !s.Servers[0].valid() || !s.Servers[1].valid() || s.Cur.Servers == nil {
+			s.Servers = [2]sketch{newSketch(), newSketch()}
+			s.Cur.Servers = nil
 		}
 		u.Series[k.name] = s
 	}
@@ -197,7 +236,8 @@ func (u *usage) roll(now time.Time) {
 	for _, k := range periodKinds {
 		s := u.Series[k.name]
 		if s == nil {
-			s = &series{Sketch: [2]sketch{newSketch(), newSketch()}, Fresh: newSketch()}
+			s = &series{}
+			s.newSketches()
 			u.Series[k.name] = s
 		}
 		start := k.start(now)
@@ -205,7 +245,7 @@ func (u *usage) roll(now time.Time) {
 			continue
 		}
 		if !s.Cur.Start.IsZero() {
-			s.Done = append([]bucket{s.finished()}, s.Done...)
+			s.Done = slices.Insert(s.Done, 0, s.finished())
 			// Missed periods, newest last; only the newest keep matter.
 			var missed []bucket
 			for t := k.next(s.Cur.Start); t.Before(start); t = k.next(t) {
@@ -214,26 +254,27 @@ func (u *usage) roll(now time.Time) {
 					missed = missed[1:]
 				}
 			}
-			for _, b := range missed {
-				s.Done = append([]bucket{b}, s.Done...)
-			}
+			slices.Reverse(missed)
+			s.Done = slices.Insert(s.Done, 0, missed...)
 		}
 		if len(s.Done) > k.keep {
 			s.Done = s.Done[:k.keep]
 		}
 		s.Cur = newBucket(start)
-		s.Sketch = [2]sketch{newSketch(), newSketch()}
-		s.Fresh = newSketch()
+		s.newSketches()
 		u.rolled[k.name] = true
 	}
 }
 
-// finished is the running bucket with its client estimates. The fresh
-// clients are kept within what the exact request counts allow.
+// finished is the running bucket with its client and server estimates. The
+// fresh clients are kept within what the exact request counts allow.
 func (s *series) finished() bucket {
 	b := s.Cur
 	b.IPv4.Clients = s.Sketch[0].estimate()
 	b.IPv6.Clients = s.Sketch[1].estimate()
+	if b.Servers != nil {
+		b.Servers = &servers{IPv4: s.Servers[0].estimate(), IPv6: s.Servers[1].estimate()}
+	}
 	if b.Fresh != nil {
 		fresh, cached := *b.Fresh, *b.Cached
 		total := b.IPv4.Clients + b.IPv6.Clients
@@ -251,6 +292,14 @@ func (u *usage) add(now time.Time, smp sample) {
 	u.roll(now)
 	u.dirty = true
 	h := u.hash(smp.key)
+	var hs uint64
+	sf := 0
+	if smp.server.IsValid() {
+		hs = u.hash(smp.server.String())
+		if smp.server.Addr().Is6() {
+			sf = 1
+		}
+	}
 	for _, k := range periodKinds {
 		s := u.Series[k.name]
 		if smp.v6 {
@@ -267,6 +316,9 @@ func (u *usage) add(now time.Time, smp sample) {
 		default:
 			s.Cur.Fresh.Requests++
 			s.Fresh.add(h)
+		}
+		if smp.server.IsValid() && s.Cur.Servers != nil {
+			s.Servers[sf].add(hs)
 		}
 	}
 }

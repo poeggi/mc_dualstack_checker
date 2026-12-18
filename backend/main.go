@@ -47,6 +47,7 @@ const (
 	maxHostLen     = 253
 	maxIDLen       = 64
 	healthInterval = 7 * time.Second
+	shutdownWait   = 6 * time.Second
 )
 
 // version is set at build time: -ldflags "-X main.version=v1.2".
@@ -55,9 +56,9 @@ var version = "dev"
 // filterInternal keeps probes off internal addresses, see internalTarget.
 var filterInternal = true
 
-// ipv6Egress caches hasGlobalIPv6. A ticker refreshes it every
-// healthInterval, so /health requests only read it. The same tick sweeps
-// the result cache and the client table.
+// ipv6Egress is set by readInterfaces. A ticker refreshes it and ownAddrs
+// every healthInterval, so requests only read them. The same tick sweeps
+// the result cache, the client and target tables and the lookup cache.
 var ipv6Egress atomic.Bool
 
 func main() {
@@ -67,6 +68,9 @@ func main() {
 	if port == "" {
 		port = "8080"
 	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+		log.Fatalf("PORT %q is not a port number", port)
+	}
 	if *health {
 		os.Exit(healthCheck(port))
 	}
@@ -75,30 +79,22 @@ func main() {
 		filterInternal = v
 	}
 
-	ipv6Egress.Store(hasGlobalIPv6())
+	readInterfaces()
 	go func() {
 		for range time.Tick(healthInterval) {
-			ipv6Egress.Store(hasGlobalIPv6())
+			readInterfaces()
 			cache.sweep()
 			limits.sweep()
+			targets.sweep()
+			dns.sweep()
 		}
 	}()
 
 	statsDir := os.Getenv("STATE_DIRECTORY")
 	stop, done := make(chan struct{}), make(chan struct{})
 	go runStats(loadUsage(statsDir), statsDir, stop, done)
-	// On stop or restart the usage numbers are written once more.
-	go func() {
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, syscall.SIGTERM, os.Interrupt)
-		<-sig
-		close(stop)
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-		}
-		os.Exit(0)
-	}()
+	signals, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stopSignals()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ping", endpoint(origins, handlePing))
@@ -109,7 +105,9 @@ func main() {
 		Addr:              "127.0.0.1:" + port,
 		Handler:           secured(mux),
 		ReadHeaderTimeout: 5 * time.Second,
-		WriteTimeout:      resolveTimeout + pingTimeout + 2*time.Second,
+		// No endpoint reads a body; this ends one sent slowly.
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: resolveTimeout + pingTimeout + 2*time.Second,
 		// Longer than the reverse proxy keeps idle connections (2 min in
 		// Caddy), so the proxy always closes first.
 		IdleTimeout:    3 * time.Minute,
@@ -117,7 +115,26 @@ func main() {
 	}
 	log.Printf("%s listening on %s (ipv6 egress: %v, internal targets filtered: %v)",
 		version, srv.Addr, ipv6Egress.Load(), filterInternal)
-	log.Fatal(srv.ListenAndServe())
+	go func() {
+		if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+	}()
+
+	// On stop or restart, new requests are refused and running ones may
+	// finish; then the usage numbers are written once more. Both together
+	// stay within the 10 s a container gets to stop.
+	<-signals.Done()
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownWait)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Printf("shutdown: %v", err)
+	}
+	close(stop)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+	}
 }
 
 // connectionID reports whether id can match an entry of a server's
@@ -127,7 +144,7 @@ func connectionID(id string) bool {
 	if id == "" || len(id) > maxIDLen || id[0] == ' ' || id[len(id)-1] == ' ' {
 		return false
 	}
-	for i := 0; i < len(id); i++ {
+	for i := range len(id) {
 		if id[i] < ' ' || id[i] > '~' || id[i] == ',' {
 			return false
 		}
@@ -190,18 +207,27 @@ func handlePing(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The system a client is charged for: the name it asked about, or the
-	// literal address. Both families and all port fallbacks count once.
+	// literal address. Both families and all port fallbacks count once. An
+	// address given with a name counts as that name only when the name was
+	// found there, so a name cannot cover probes of other addresses.
 	system := host
-	if system == "" {
+	if system == "" || ip != nil && !dns.resolvesTo(host, ip) {
 		system = ip.String()
 	}
 	client := clientKey(r)
 	if wait, reason := limits.admitProbe(client, system); limited(w, wait, reason) {
 		return
 	}
-	// Counted once answered; cached when the answer is the cached result.
-	cached := false
-	defer func() { countPing(client, cached) }()
+	// Counted once answered, unless a per-target limit refused it; cached
+	// when the answer is the cached result, with the server address and
+	// port when a probe answered.
+	cached, refused := false, false
+	var server netip.AddrPort
+	defer func() {
+		if !refused {
+			countPing(client, cached, server)
+		}
+	}()
 
 	// The name a client would send: the SRV target when there is one.
 	label := host
@@ -238,7 +264,15 @@ func handlePing(w http.ResponseWriter, r *http.Request) {
 	// Proxies answer per name, and a server with connection IDs answers
 	// only the right one: a result is shared only with the same name and ID.
 	key := strings.Join([]string{edName, ip.String(), strconv.Itoa(port), label, id}, "|")
-	res := cache.get(ctx, key, func() (PingResult, bool) {
+	addr, _ := netip.AddrFromSlice(ip)
+	addr = addr.Unmap()
+	var wait int
+	var reason string
+	admit := func() bool {
+		wait, reason = targets.admit(client, addr, time.Now())
+		return wait == 0
+	}
+	res := cache.get(ctx, key, admit, func() (PingResult, bool) {
 		if !acquireSlot() {
 			return PingResult{State: "busy"}, false
 		}
@@ -246,10 +280,20 @@ func handlePing(w http.ResponseWriter, r *http.Request) {
 		return ping(ctx, ed, target{ip: ip, port: port, host: label, id: id}), true
 	})
 	cached = res.Cached
-	if res.State == "busy" {
+	switch {
+	case res.State == refusedState && reason == "busy":
+		refused = true
+		busy(w)
+		return
+	case res.State == refusedState:
+		refused = true
+		limited(w, wait, reason)
+		return
+	case res.State == "busy":
 		busy(w)
 		return
 	}
+	server = netip.AddrPortFrom(addr, uint16(port))
 	res.IP = ip.String()
 	res.SRV = srv
 	writeJSON(w, res)
@@ -265,6 +309,8 @@ var limitMessages = map[string]string{
 	"systems": fmt.Sprintf("More than %d systems within %d seconds", systemsMax, int(systemsWindow.Seconds())),
 	"health":  fmt.Sprintf("More than %d health requests within %d seconds, cooling down", healthMax, int(healthInterval.Seconds())),
 	"rate":    "Too many requests, slow down",
+	"target":  fmt.Sprintf("More than %d new checks of this server address within %d seconds", targetProbes, int(targetWindow.Seconds())),
+	"server":  "Server address busy with checks by others, try again shortly",
 }
 
 // limited answers 429 when the client is over a limit.
@@ -322,20 +368,30 @@ func httpError(w http.ResponseWriter, code int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
-// hasGlobalIPv6 reports whether any interface carries a global unicast IPv6
-// address. Unique local addresses (fc00::/7) do not count. It is a hint
+// readInterfaces stores the addresses of this host's interfaces in
+// ownAddrs, and in ipv6Egress whether one of them is a global unicast IPv6
+// address. Unique local addresses (fc00::/7) do not count. That is a hint
 // only; the real test is a ping against a v6 target.
-func hasGlobalIPv6() bool {
+func readInterfaces() {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
-		return false
+		ipv6Egress.Store(false)
+		return
 	}
+	var own []netip.Addr
+	v6 := false
 	for _, a := range addrs {
-		if ipn, ok := a.(*net.IPNet); ok && ipn.IP.To4() == nil && ipn.IP.IsGlobalUnicast() && !ipn.IP.IsPrivate() {
-			return true
+		ipn, ok := a.(*net.IPNet)
+		if !ok {
+			continue
 		}
+		if ip, ok := netip.AddrFromSlice(ipn.IP); ok {
+			own = append(own, ip.Unmap())
+		}
+		v6 = v6 || ipn.IP.To4() == nil && ipn.IP.IsGlobalUnicast() && !ipn.IP.IsPrivate()
 	}
-	return false
+	ownAddrs.Store(&own)
+	ipv6Egress.Store(v6)
 }
 
 // -- CORS --------------------------------------------------------
@@ -381,7 +437,8 @@ func originAllowed(allowed []string, origin string) bool {
 // forge the entry. IPv6 clients are keyed by their /64, since one host
 // usually holds a whole /64.
 func clientKey(r *http.Request) string {
-	a, err := netip.ParseAddr(strings.TrimSpace(strings.SplitN(r.Header.Get("X-Forwarded-For"), ",", 2)[0]))
+	first, _, _ := strings.Cut(r.Header.Get("X-Forwarded-For"), ",")
+	a, err := netip.ParseAddr(strings.TrimSpace(first))
 	if err != nil {
 		ap, err := netip.ParseAddrPort(r.RemoteAddr)
 		if err != nil {

@@ -1,8 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-:root { --bg: #0f1117; --surface: #16191f; --border: #252a35; --text: #c9cdd6; --muted: #7a8599; --green: #34c472; --blue: #4c8ef7; --amber: #e0a33a; --purple: #a57cf0; }
+:root { color-scheme: dark; --bg: #0f1117; --surface: #16191f; --border: #252a35; --text: #c9cdd6; --muted: #7a8599; --green: #34c472; --blue: #4c8ef7; --amber: #e0a33a; --purple: #a57cf0; }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body { font-family: ui-monospace, 'Cascadia Code', 'Fira Mono', Consolas, monospace; background: var(--bg); color: var(--text); padding: 1rem 1rem 2rem; }
-main { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 1rem; }
+/* Header, main and footer share one column; their margins match main's gap. */
+body > header, main, body > footer { max-width: 720px; margin: 0 auto; }
+main { display: flex; flex-direction: column; gap: 1rem; }
+body > header { margin-bottom: 1rem; }
+body > footer { margin-top: 1rem; }
 header { display: flex; align-items: center; gap: .75rem; padding-bottom: .6rem; border-bottom: 1px solid var(--border); }
 h1 { font-size: 1.25rem; font-weight: 600; }
 p { line-height: 1.5; }
@@ -14,18 +18,29 @@ pre { padding: .7rem .9rem; overflow-x: auto; line-height: 1.5; }
 footer { color: var(--muted); font-size: .9rem; text-align: center; line-height: 1.6; padding-top: .6rem; border-top: 1px solid var(--border); }
 footer a { color: var(--muted); }
 
+/* A keyboard focus ring; mouse and touch focus show none. */
+button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
 /* Usage page */
-main.narrow { max-width: 560px; gap: .8rem; }
+.narrow > header, .narrow > main, .narrow > footer { max-width: 560px; }
+.narrow > main { gap: .8rem; }
+.narrow > header { margin-bottom: .8rem; }
+.narrow > footer { margin-top: .8rem; }
 h2 { font-size: .95rem; font-weight: 600; }
 #stats { display: flex; flex-direction: column; gap: 1rem; }
 section { display: flex; flex-direction: column; gap: .3rem; }
 .legend { color: var(--muted); display: flex; flex-wrap: wrap; column-gap: 1.2rem; row-gap: .3rem; font-size: .9rem; }
-.legend > span { display: flex; align-items: center; gap: .5rem; }
+.legend > span { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .5rem; }
+.legend .keys { column-gap: 1.2rem; }
+.legend-key { display: flex; align-items: center; gap: .5rem; }
+.explain { color: var(--muted); font-size: .8rem; }
 .legend .switch { display: flex; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
 .switch button { white-space: nowrap; font: inherit; font-size: .8rem; color: var(--muted); background: var(--surface); border: 0; padding: .15rem .6rem; cursor: pointer; }
 .switch button.on { color: var(--bg); background: var(--blue); cursor: default; }
 .switch.split button.on { background: var(--text); }
 .switch button:disabled, .by.off { opacity: .35; cursor: default; }
+/* The switch clips its overflow, so the ring sits inside the button. */
+.switch button:focus-visible { outline-offset: -2px; }
 .key { display: inline-block; width: .8rem; height: .8rem; border-radius: 2px; }
 .v4 { background: var(--blue); }
 .v6 { background: var(--green); }
@@ -45,6 +60,7 @@ table { border-collapse: collapse; width: 100%; font-size: .85rem; margin-top: .
 th, td { padding: .2rem .4rem; text-align: right; border-bottom: 1px solid var(--border); }
 th:first-child, td:first-child { text-align: left; }
 th { color: var(--muted); font-weight: 400; }
+th[scope="row"] { color: inherit; }
 .fresh { background: var(--amber); }
 .cached { background: var(--purple); }
 .unrecorded { background: var(--border); }
@@ -53,3 +69,12 @@ th { color: var(--muted); font-weight: 400; }
 .bars.picking .bar:not(.picked) { opacity: .35; }
 .bar.picked { background: #2c3445; }
 .tip-group + .tip-group { margin-top: .2rem; padding-top: .2rem; border-top: 1px solid var(--border); }
+/* Phones: lower charts and tighter spacing, so the usage page fits one screen. */
+@media (max-width: 480px) {
+    body { padding: .5rem 1rem 1rem; }
+    .narrow > main { gap: .5rem; }
+    .narrow > header { margin-bottom: .5rem; }
+    .narrow > footer { margin-top: .5rem; }
+    #stats { gap: .5rem; }
+    .chart { height: 48px; }
+}

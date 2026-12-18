@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -78,30 +79,109 @@ func localName(name string) bool {
 // host's search domains are never appended. Local names, and names that
 // point only to internal addresses, come back nil like missing records,
 // so answers reveal nothing about internal names.
+//
+// Answers, missing records included, are kept dnsTTL; failed lookups are
+// not kept.
 func resolveFamily(ctx context.Context, name, family string) (net.IP, error) {
 	if localName(name) {
 		return nil, nil
 	}
+	key := family + "|" + name
+	if e, ok := dns.get(key, dnsTTL); ok {
+		return e.ip, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
 	defer cancel()
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip"+family, name+".")
+	ips, err := ipResolver(ctx, "ip"+family, name+".")
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+		dns.put(key, dnsEntry{})
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	var found net.IP
 	for _, ip := range ips {
 		if !filterInternal || !internalTarget(ip) {
-			return ip, nil
+			found = ip
+			break
 		}
 	}
-	return nil, nil
+	dns.put(key, dnsEntry{ip: found})
+	return found, nil
 }
 
-// srvResolver looks up SRV records; tests replace it.
-var srvResolver = net.DefaultResolver.LookupSRV
+// ipResolver and srvResolver look up addresses and SRV records; tests
+// replace them.
+var (
+	ipResolver  = net.DefaultResolver.LookupIP
+	srvResolver = net.DefaultResolver.LookupSRV
+)
+
+// -- name lookup cache ---------------------------------------------
+
+const (
+	dnsTTL = 60 * time.Second
+	dnsMax = 10000
+)
+
+// dnsEntry is a kept answer: the address found or the SRV target, nil when
+// there is none.
+type dnsEntry struct {
+	ip  net.IP
+	srv *SRVTarget
+	at  time.Time
+}
+
+// dnsCache keeps answers by "4|name", "6|name" and "srv|service|proto|name".
+type dnsCache struct {
+	mu sync.Mutex
+	m  map[string]dnsEntry
+}
+
+var dns = &dnsCache{m: map[string]dnsEntry{}}
+
+// get returns the answer kept for key if it is younger than maxAge.
+func (c *dnsCache) get(key string, maxAge time.Duration) (dnsEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.m[key]
+	return e, ok && time.Since(e.at) < maxAge
+}
+
+// put keeps an answer; with dnsMax kept, it keeps nothing until sweep frees
+// room.
+func (c *dnsCache) put(key string, e dnsEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.m[key]; ok || len(c.m) < dnsMax {
+		e.at = time.Now()
+		c.m[key] = e
+	}
+}
+
+// resolvesTo reports whether name was found at addr within twice dnsTTL:
+// port fallbacks of one check may come a little after the answer expired.
+func (c *dnsCache) resolvesTo(name string, addr net.IP) bool {
+	family := "6"
+	if addr.To4() != nil {
+		family = "4"
+	}
+	e, ok := c.get(family+"|"+name, 2*dnsTTL)
+	return ok && e.ip.Equal(addr)
+}
+
+// sweep drops answers that resolvesTo no longer uses.
+func (c *dnsCache) sweep() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, e := range c.m {
+		if time.Since(e.at) >= 2*dnsTTL {
+			delete(c.m, k)
+		}
+	}
+}
 
 // lookupSRV returns where the SRV record _<service>._<proto> of name sends
 // clients, nil when there is none. Clients use the name as given when the
@@ -112,22 +192,38 @@ var srvResolver = net.DefaultResolver.LookupSRV
 // to finish on its own, as the net package does with Windows address
 // lookups. srvWait is later than srvTimeout, so it never cuts short a
 // resolver that keeps the limit.
+//
+// Answers, missing records included, are kept dnsTTL; failed lookups are
+// not kept.
 func lookupSRV(ctx context.Context, service, proto, name string) *SRVTarget {
 	if localName(name) {
 		return nil
 	}
+	key := "srv|" + service + "|" + proto + "|" + name
+	if e, ok := dns.get(key, dnsTTL); ok {
+		return e.srv
+	}
 	ctx, cancel := context.WithTimeout(ctx, srvTimeout)
 	defer cancel()
-	found := make(chan []*net.SRV, 1)
+	type answer struct {
+		addrs []*net.SRV
+		err   error
+	}
+	found := make(chan answer, 1)
 	go func() {
-		_, addrs, _ := srvResolver(ctx, service, proto, name+".")
-		found <- addrs
+		_, addrs, err := srvResolver(ctx, service, proto, name+".")
+		found <- answer{addrs, err}
 	}()
 	wait := time.NewTimer(srvWait)
 	defer wait.Stop()
 	select {
-	case addrs := <-found:
-		return srvTarget(addrs)
+	case a := <-found:
+		srv := srvTarget(a.addrs)
+		var dnsErr *net.DNSError
+		if a.err == nil || errors.As(a.err, &dnsErr) && dnsErr.IsNotFound {
+			dns.put(key, dnsEntry{srv: srv})
+		}
+		return srv
 	case <-wait.C:
 		return nil
 	}

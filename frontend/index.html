@@ -6,19 +6,30 @@
     <meta name="theme-color" content="#0f1117">
     <title>Minecraft Server Dualstack Checker - IPv4 &amp; IPv6 Status</title>
     <meta name="description" content="Check the online status of any Minecraft server over both IPv4 and IPv6. Supports Bedrock and Java editions with automatic port fallback.">
-    <meta name="keywords" content="Minecraft server status, Minecraft dualstack server checker, IPv4 IPv6 dual stack, Bedrock server status, Java server status, MC server ping, Minecraft online checker">
     <link rel="stylesheet" href="mc_dualstack_check.css?v=dev">
     <link rel="icon" type="image/svg+xml" href="favicon.svg?v=dev">
     <link rel="apple-touch-icon" href="apple-touch-icon.png?v=dev">
     <script src="mc_dualstack_check.js?v=dev" defer></script>
 </head>
-<body data-api="http://localhost:8080" data-version="dev"><main>
+<body data-api="http://localhost:8080" data-version="dev">
+<header class="header">
+    <img src="favicon.svg?v=dev" width="16" height="16" alt="" aria-hidden="true">
+    <h1 class="text-title">MC Server Dualstack Check</h1>
+</header>
+<main>
 <div class="page">
 
-    <header class="header">
-        <img src="favicon.svg?v=dev" width="16" height="16" alt="" aria-hidden="true">
-        <h1 class="text-title">MC Server Dualstack Check</h1>
-    </header>
+    <noscript>
+        <p>The full check needs JavaScript. Without it, check one IP version at a time:</p>
+        <form method="get" action="http://localhost:8080/ping">
+            <label>Host <input name="host" required></label>
+            <label>Edition <select name="edition"><option value="bedrock">Bedrock</option><option value="java">Java</option></select></label>
+            <label>IP version <select name="family"><option value="4">IPv4</option><option value="6">IPv6</option></select></label>
+            <label>Port <input name="port" type="number" min="1" max="65535" required></label>
+            <input type="hidden" name="format" value="text">
+            <button type="submit">Check</button>
+        </form>
+    </noscript>
 
     <div class="card">
         <div class="card-body">
@@ -46,9 +57,10 @@
                 </div>
                 <div class="form-actions">
                     <label class="check-label" title="If enabled, skips automatic retry on fallback ports.">
-                        <input type="checkbox" id="f-nofallback" name="nofallback" value="1">
+                        <input type="checkbox" id="f-nofallback" name="nofallback" value="1" aria-describedby="f-nofallback-hint">
                         Disable port fallback
                     </label>
+                    <span class="sr-only" id="f-nofallback-hint">If enabled, skips automatic retry on fallback ports.</span>
                     <button class="text-strong" type="submit" id="f-submit" disabled>Check</button>
                 </div>
             </form>
@@ -57,6 +69,7 @@
 
     <div class="notice-warn" id="notice-backend" role="status" hidden></div>
     <div class="notice-error" id="notice" role="alert" hidden></div>
+    <p class="sr-only" id="status" role="status"></p>
 
     <div class="checking-indicator text-muted" id="checking-indicator" hidden>
         <span class="checking-spinner"></span>
@@ -71,15 +84,15 @@
     </div>
     <div class="ip-grid" id="ip-grid"></div>
     <div class="card debug-card" id="debug-card" hidden>
-        <div class="card-head text-label text-caps text-strong">Failure log</div>
+        <h2 class="card-head text-label text-caps text-strong">Failure log</h2>
         <div class="debug-log text-muted" id="debug-log"></div>
     </div>
 </div><!-- /results -->
+</main>
 
 <footer class="site-footer text-tiny text-muted">
     No data logged/stored beyond short-term caching or standard server access logs.<br>
     Version <span id="version">dev</span>. <a href="https://github.com/poeggi/mc_dualstack_checker">AGPL-3.0</a>.
 </footer>
-</main>
 </body>
 </html>

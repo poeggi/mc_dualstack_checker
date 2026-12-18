@@ -34,6 +34,7 @@ func fakeTransport(name string, d time.Duration, kind string) transport {
 }
 
 func TestRace(t *testing.T) {
+	t.Parallel()
 	const ms = time.Millisecond
 	for _, c := range []struct {
 		name        string

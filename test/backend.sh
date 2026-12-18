@@ -15,12 +15,12 @@ F="http://127.0.0.1:$((PORT + 1))"
 STATS=$(mktemp -d)
 # Built first: go run does not pass a kill on to the backend it starts.
 bin=$STATS/backend$(go env GOEXE)
-go build -o "$bin" . || exit 1
+go build -o "$bin" . || { rm -rf "$STATS"; exit 1; }
 PORT=$PORT FILTER_INTERNAL_TARGETS=false STATE_DIRECTORY=$STATS "$bin" >/dev/null 2>&1 &
 pid=$!
 PORT=$((PORT + 1)) "$bin" >/dev/null 2>&1 &
 fpid=$!
-trap 'kill $pid $fpid 2>/dev/null; rm -rf "$STATS"' EXIT
+trap 'kill $pid $fpid 2>/dev/null; wait; rm -rf "$STATS"' EXIT
 for u in "$B" "$F"; do
     i=0
     while [ "$i" -lt 60 ] && ! curl -fsS "$u/health" >/dev/null 2>&1; do sleep 1; i=$((i + 1)); done
@@ -58,7 +58,7 @@ for port in (nn, rk):
 HTTPServer(("127.0.0.1", nn), Join).serve_forever()
 EOF
 bpid=$!
-trap 'kill $pid $fpid $bpid 2>/dev/null; rm -rf "$STATS"' EXIT
+trap 'kill $pid $fpid $bpid 2>/dev/null; wait; rm -rf "$STATS"' EXIT
 i=0
 while [ "$i" -lt 20 ] && ! curl -fsS "http://127.0.0.1:$NN/v1/join" >/dev/null 2>&1; do sleep 1; i=$((i + 1)); done
 fails=0
@@ -130,12 +130,13 @@ echo "== internal-address filter (default on)"
 CLIENT=198.51.100.4
 for t in 127.0.0.1 10.1.2.3 100.64.0.1 169.254.169.254 172.16.0.1 192.168.1.1 0.0.0.1 \
          224.0.0.1 255.255.255.255 ::1 :: fd00::1 fe80::1 fec0::1 ff02::1 \
-         ::ffff:127.0.0.1 64:ff9b::a00:1; do
+         ::ffff:127.0.0.1 64:ff9b::a00:1 192.0.2.1 203.0.113.1 ::127.0.0.1 \
+         2001:db8::1 2001::1 2002:a00:1::; do
     check "$t -> 400" is "$F/ping?ip=$t&port=9&edition=java" 400
 done
 check "name of an internal address -> no_dns" json "$F/ping?host=localtest.me&family=4&port=9&edition=java" "d['state'] == 'no_dns' and 'ip' not in d"
-check "public address passes"       is "$F/ping?ip=192.0.2.1&port=9&edition=java" 200
-check "IPv4-mapped address -> 400"  is "$F/ping?ip=::ffff:192.0.2.1&port=9&edition=java" 400
+check "public address passes"       is "$F/ping?ip=1.1.1.1&port=9&edition=java" 200
+check "IPv4-mapped address -> 400"  is "$F/ping?ip=::ffff:1.1.1.1&port=9&edition=java" 400
 
 echo "== cache"
 CLIENT=198.51.100.1
@@ -153,11 +154,23 @@ for i in 1 2 3; do status "$B/ping?ip=127.0.0.1&port=9&edition=java" >/dev/null;
 check "budget: 4 tokens after 7 s"  is "$B/ping?ip=127.0.0.1&port=9&edition=java" 200
 check "budget: 5th before the next batch -> 429" is "$B/ping?ip=127.0.0.1&port=9&edition=java" 429
 CLIENT=203.0.113.7
-for i in 1 2 3 4 5 6 7 8; do status "$B/ping?ip=127.0.0.1&port=9&edition=java&host=sys$i.example" >/dev/null; done
-check "8 systems allowed, same system again ok" is "$B/ping?ip=127.0.0.1&port=9&edition=java&host=sys1.example" 200
-check "9th system -> 429"           is "$B/ping?ip=127.0.0.1&port=9&edition=java&host=sys9.example" 429
+for i in 1 2 3 4 5 6 7 8; do status "$B/ping?ip=127.0.0.$i&port=9&edition=java" >/dev/null; done
+check "8 systems allowed, same system again ok" is "$B/ping?ip=127.0.0.1&port=9&edition=java" 200
+check "9th system -> 429"           is "$B/ping?ip=127.0.0.9&port=9&edition=java" 429
 check "429 names the systems limit" json "$B/health" "'systems' in d['error']"
 check "block lasts until the oldest system leaves" sh -c "curl -s -D - -o /dev/null -H 'X-Forwarded-For: $CLIENT' '$B/health' | tr -d '\r' | grep -qiE '^Retry-After: (5[0-9]|60|61)\$'"
+CLIENT=203.0.113.10
+for p in 1001 1002 1003 1004 1005 1006; do status "$B/ping?ip=127.0.0.20&port=$p&edition=java" >/dev/null; done
+check "7th new check of one address -> 429" json "$B/ping?ip=127.0.0.20&port=1007&edition=java" "'new checks of this server address' in d['error']"
+check "same check of it still cached" json "$B/ping?ip=127.0.0.20&port=1001&edition=java" "d.get('cached')"
+check "a name does not get around it" json "$B/ping?ip=127.0.0.20&port=1008&edition=java&host=other.example" "'new checks of this server address' in d['error']"
+for i in 11 12 13 14 15 16 17 18 19 20; do
+    CLIENT=203.0.113.$i
+    status "$B/ping?ip=127.0.0.21&port=1$i&edition=java" >/dev/null
+done
+CLIENT=203.0.113.21
+check "11th client with a new check of one address -> 429" json "$B/ping?ip=127.0.0.21&port=1021&edition=java" "'busy with checks by others' in d['error']"
+check "11th client still gets cached answers" json "$B/ping?ip=127.0.0.21&port=111&edition=java" "d.get('cached')"
 CLIENT=203.0.113.8
 for i in 1 2 3; do status "$B/health" >/dev/null; done
 check "4 health requests within 7 s ok" is "$B/health" 200

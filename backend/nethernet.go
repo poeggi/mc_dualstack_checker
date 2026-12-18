@@ -14,6 +14,7 @@ import (
 	"net/http/httptrace"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -39,7 +40,7 @@ var netherNetModes = map[int]string{0: "Survival", 1: "Creative", 2: "Adventure"
 // the first byte of the answer.
 func pingNetherNet(ctx context.Context, network string, t target) (*ServerInfo, time.Duration, error) {
 	info, rtt, a, err := netherNetJoin(ctx, network, t, false)
-	if err == nil || !a.connected || a.ok || ctx.Err() != nil {
+	if err == nil || !a.connected.Load() || a.ok || ctx.Err() != nil {
 		return info, rtt, err
 	}
 	info, rtt, b, terr := netherNetJoin(ctx, network, t, true)
@@ -47,21 +48,26 @@ func pingNetherNet(ctx context.Context, network string, t target) (*ServerInfo, 
 		return info, rtt, nil
 	}
 	// The TLS error tells more once the server spoke TLS.
-	if b.handshake {
+	if b.handshake.Load() {
 		return nil, 0, terr
 	}
 	return nil, 0, err
 }
 
 // attempt is how far one request got: connected, through the TLS handshake,
-// to a 2xx answer.
-type attempt struct{ connected, handshake, ok bool }
+// to a 2xx answer. The transport sets the first two from its own
+// goroutines, which may still run after the request ended.
+type attempt struct {
+	connected, handshake atomic.Bool
+	ok                   bool
+}
 
 // netherNetJoin sends one GET /v1/join to t, over TLS when secure. The
 // certificate is not checked: the status is public, and vanilla servers
-// have none.
-func netherNetJoin(ctx context.Context, network string, t target, secure bool) (*ServerInfo, time.Duration, attempt, error) {
-	var a attempt
+// have none. The dial and the TLS handshake run apart from the request, so
+// they have their own time limits.
+func netherNetJoin(ctx context.Context, network string, t target, secure bool) (*ServerInfo, time.Duration, *attempt, error) {
+	a := &attempt{}
 	ctx, cancel := context.WithTimeout(ctx, javaIOTimeout)
 	defer cancel()
 	addr := net.JoinHostPort(t.ip.String(), strconv.Itoa(t.port))
@@ -72,10 +78,11 @@ func netherNetJoin(ctx context.Context, network string, t target, secure bool) (
 	client := &http.Client{
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, network, addr)
+				return (&net.Dialer{Timeout: javaIOTimeout}).DialContext(ctx, network, addr)
 			},
-			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}},
-			DisableKeepAlives: true,
+			TLSClientConfig:     &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}},
+			TLSHandshakeTimeout: javaIOTimeout,
+			DisableKeepAlives:   true,
 			// A status needs no compression and few headers; a server
 			// gets no more room than the status takes.
 			DisableCompression:     true,
@@ -89,8 +96,8 @@ func netherNetJoin(ctx context.Context, network string, t target, secure bool) (
 	}
 	var sent, first time.Time
 	trace := &httptrace.ClientTrace{
-		ConnectDone:          func(_, _ string, err error) { a.connected = err == nil },
-		TLSHandshakeDone:     func(_ tls.ConnectionState, err error) { a.handshake = err == nil },
+		ConnectDone:          func(_, _ string, err error) { a.connected.Store(err == nil) },
+		TLSHandshakeDone:     func(_ tls.ConnectionState, err error) { a.handshake.Store(err == nil) },
 		WroteRequest:         func(httptrace.WroteRequestInfo) { sent = time.Now() },
 		GotFirstResponseByte: func() { first = time.Now() },
 	}
@@ -105,7 +112,7 @@ func netherNetJoin(ctx context.Context, network string, t target, secure bool) (
 		// Past the connect, anything but a network error, a timeout or a
 		// close is a reply that is no HTTP, such as a TLS alert.
 		var op *net.OpError
-		if a.connected && !errors.As(err, &op) && !errors.Is(err, context.DeadlineExceeded) &&
+		if a.connected.Load() && !errors.As(err, &op) && !errors.Is(err, context.DeadlineExceeded) &&
 			!errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 			err = probeError("no HTTP answer")
 		}
@@ -146,11 +153,11 @@ func parseNetherNetStatus(raw []byte) (*ServerInfo, error) {
 	name, level := jsonString(st.Name), jsonString(st.Level)
 	info := &ServerInfo{
 		ServerName:    name.plain(motdMax),
-		ServerNameRaw: name.coded(rawMax),
+		ServerNameRaw: name.coded(rawMax, motdMax),
 		Version:       jsonString(st.Version).clean(fieldMax),
 		Protocol:      jsonText(st.Protocol).clean(fieldMax),
 		Level:         level.plain(fieldMax),
-		LevelRaw:      level.coded(rawMax),
+		LevelRaw:      level.coded(rawMax, fieldMax),
 	}
 	if n, ok := jsonInt(st.Players); ok {
 		info.PlayersOnline = count(n)
