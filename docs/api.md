@@ -1,10 +1,10 @@
 # API
 
-The API is the backend. A live instance runs at `https://mcdscheck-api.poggensee.it`. Use it from your own code; it allows cross-origin requests from any site. Its root is a landing page. It links the web interface, this document and the source. Its `robots.txt` asks all crawlers, AI crawlers included, to stay away.
+The API is the backend. A live instance runs at `https://mcdscheck-api.poggensee.it`. Use it from your own code; it allows cross-origin requests from any site. Its root is a landing page. It links the web frontend (live checker), this document, the source and the usage statistics, and shows one example request. Its `robots.txt` asks all crawlers, AI crawlers included, to stay away.
 
 NOTE: The live instance at poggensee.it is free to use for non-commercial users or purposes only.
 
-The web interface sends its probes to the API directly from the browser. It reads the API's health through its web host (see README).
+The web frontend sends its probes to the API directly from the browser. It reads the API's health through its web host (see README).
 
 All answers of `/ping` and `/health` are JSON with `Cache-Control: no-store`. With `format=text` added, any answer comes as `text/plain` instead, for text browsers that would otherwise offer a download. Errors are `{"error": "<message>"}` with a 4xx/5xx status. Cross-origin pages can read `Retry-After`. `/ping` and `/health` answer methods other than GET and HEAD with `405`. Other paths answer `404`. The live instance also serves its landing page at `/`.
 
@@ -161,7 +161,7 @@ Name lookups are cached for 60 seconds per name and family, SRV records per name
 
 ## Limits
 
-Per client address: an IPv4 address, or the /64 of an IPv6 address. Callers are charged for their own address, so visitors of the web interface for theirs.
+Per client address: an IPv4 address, or the /64 of an IPv6 address. Callers are charged for their own address, so visitors of the web frontend for theirs.
 
 - **Distinct systems.** At most 8 different systems within a sliding 60 second window. A system is the `host` given, or the literal address. With both `ip` and `host`, it is the `host` only when a lookup within the last 2 minutes found the name at that address; otherwise it is the address. Both families and all port fallbacks of one check count once. A system stays in the window for 60 seconds after its latest check. A 9th system blocks the client until the oldest one leaves the window, but at least 7 seconds.
 - **New checks per server address.** A probe that no cached answer covers is a new check. At most 6 new checks of one address within 60 seconds, whatever `port`, `host` or `id`. Over it: `429` with `Retry-After` for this request only; cached answers still come.

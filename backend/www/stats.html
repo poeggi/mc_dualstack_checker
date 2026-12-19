@@ -15,11 +15,11 @@
         <h1>API usage statistics</h1>
     </header>
 <main>
-    <p class="legend"><span><span class="switch"><button type="button" data-metric="requests" class="on" aria-pressed="true">Requests</button><button type="button" data-metric="clients" aria-pressed="false">Clients</button><button type="button" data-metric="servers" aria-pressed="false">Queried servers</button></span><span class="by">by</span><span class="switch split"><button type="button" data-view="family" class="on" aria-pressed="true">IPv4/v6</button><button type="button" data-view="cache" aria-pressed="false">Cache</button></span></span><span class="keys"><span class="legend-key" data-view="family"><span class="key v4"></span>IPv4</span><span class="legend-key" data-view="family"><span class="key v6"></span>IPv6</span><span class="legend-key" data-view="cache" hidden><span class="key fresh"></span>Fresh</span><span class="legend-key" data-view="cache" hidden><span class="key cached"></span>Cached</span></span></p>
+    <p class="legend"><span><span class="switch"><button type="button" data-metric="requests" class="on" aria-pressed="true">Requests</button><button type="button" data-metric="clients" aria-pressed="false">Clients</button><button type="button" data-metric="servers" aria-pressed="false">Queried servers</button></span><span class="by">by</span></span><span><span class="switch split"><button type="button" data-view="family" class="on" aria-pressed="true">IPv4/v6</button><button type="button" data-view="cache" aria-pressed="false">Cache</button></span><span class="keys"><span class="legend-key" data-view="family"><span class="key v4"></span>IPv4</span><span class="legend-key" data-view="family"><span class="key v6"></span>IPv6</span><span class="legend-key" data-view="cache" hidden><span class="key fresh"></span>Fresh</span><span class="legend-key" data-view="cache" hidden><span class="key cached"></span>Cached</span></span></span></p>
     <p id="explain" class="explain" aria-live="polite"></p>
     <noscript><p>The charts need JavaScript. The numbers as text: <a href="stats/minutes.json?format=text">minutes</a>, <a href="stats/hours.json?format=text">hours</a>, <a href="stats/days.json?format=text">days</a>, <a href="stats/months.json?format=text">months</a>.</p></noscript>
     <div id="stats"><p>Loading...</p></div>
 </main>
-    <footer>Times in UTC. API version <span id="api-version">dev</span>.</footer>
+    <footer>All times are UTC. <a href="/">API</a> version <span id="api-version">dev</span>.</footer>
 </body>
 </html>

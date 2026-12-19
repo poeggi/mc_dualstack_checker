@@ -18,7 +18,7 @@ Co-developed with Claude, Anthropic's AI assistant.
 
 ## Design principles
 
-**Thin backend, smart frontend.** The backend does only what the frontend cannot. It keeps a short in-memory result cache, the rate limits and anonymous usage counts: no stored addresses, no fallback logic, no rendering. Every request is short, so CPU time stays near zero wherever it runs. All logic (literal IP handling, port fallback order, per-family independence, the failure log, the UI) lives in the frontend: static files plus a small helper on the web host. The browser talks only to the web host and to the API, never to third parties. The API sees visitors' addresses. Minecraft server names are looked up by the backend only, never in the browser. Changing behaviour means editing the page, not redeploying a service.
+**Thin backend, smart frontend.** The backend does only what the frontend cannot. It keeps short in-memory caches of results and name lookups, the rate limits and anonymous usage counts: no stored addresses, no fallback logic, no rendering. Every request is short, so CPU time stays near zero wherever it runs. All logic (literal IP handling, port fallback order, per-family independence, the failure log, the UI) lives in the frontend: static files plus a small helper on the web host. The browser talks only to the web host and to the API, never to third parties. The API sees visitors' addresses. Minecraft server names are looked up by the backend only, never in the browser. Changing behaviour means editing the page, not redeploying a service.
 
 **Fully dual-stack.** Every hop is reachable over IPv4 and IPv6: the frontend host, the backend endpoint, and the probes. IPv4 and IPv6 are probed independently and never fall back to each other. Happy Eyeballs (RFC 8305) races both families and hides a broken one; the checker shows it. So it tells you whether your server is ready for Happy Eyeballs, should Mojang ever add it to the clients. The public backend runs on a host with native IPv4 and IPv6 egress. If you deploy your own, make sure its host has both. A missing family on the checker host is reported as `no_route`, never as "offline", so the result is honest.
 
@@ -69,10 +69,10 @@ The backend listens on `127.0.0.1` only. It does not probe internal addresses. T
 
 ## Tests
 
-- `cd backend && go test ./...` checks how failed probes are classified, the race of the Bedrock transports, the NetherNet probe against fake plain and HTTPS servers, weak answers, the Java probe against a fake server (connection IDs, Ping and Pong, no status), the status and text component parser, text clipping and the usage counters.
+- `cd backend && go test ./...` checks how failed probes are classified, the race of the Bedrock transports, the NetherNet probe against fake plain and HTTPS servers, weak answers, the Java probe against a fake server (connection IDs, Ping and Pong, no status), the status and text component parser, text clipping, the limits, the name lookup cache and the usage counters.
 - `sh test/backend.sh` starts the backend locally and checks endpoints, validation, connection IDs, the Bedrock transports against fake servers, name lookups, the internal-address filter, the cache and the limits.
 - `sh test/frontend.sh` runs `api.php` on PHP's development server against a stub backend. It checks every answer of `api/backend-health` and the PHP version floor, and fails on any PHP warning or deprecation. It needs PHP 8.5; without it, use `docker run --rm -v "$PWD:/repo:ro" php:8.5-cli sh /repo/test/frontend.sh`.
-- `sh test/live.sh` checks a deployed web interface and API end to end. It reads `WEB` (page URL), `API` (API URL), `LIVE_BEDROCK_HOST` (a dual-stack Bedrock server) and `LIVE_JAVA_HOST` (a Java server). Each part runs only when its setting is given.
+- `sh test/live.sh` checks a deployed web frontend and API end to end. It reads `WEB` (page URL), `API` (API URL), `LIVE_BEDROCK_HOST` (a dual-stack Bedrock server) and `LIVE_JAVA_HOST` (a Java server). Each part runs only when its setting is given.
 
 CI runs the first three on pushes to main and on pull requests. The "Live check" workflow runs `test/live.sh` after each frontend deploy, once it sees the released version on the VM, plus daily and on demand. It takes `WEB` from the variable `LIVE_URL`, `API` from the variable `MC_BACKEND`, and the two server names from secrets of the same names.
 
@@ -111,7 +111,7 @@ The backend serves the landing page, the usage page and a `robots.txt` from `bac
 Secrets: `FTP_HOST`, `FTP_USER`, `FTP_PASS`.
 Variables: `FTP_TARGET_DIR` (optional, default `./` for an FTP user jailed at the target folder; it must exist and hold only letters, digits and `._-/`), `MC_BACKEND` (the API URL the page calls, `https://` only; empty disables checks), `LIVE_URL` (optional, the page URL with a trailing slash, verifies the upload).
 
-The page paints server icons into a canvas. A Content-Security-Policy on the web host needs no `img-src` entry for them.
+The page paints server icons into a canvas. A Content-Security-Policy on the web host needs no `img-src` entry for them. The page's no-JavaScript form sends to the API host: a `form-action 'self'` blocks it in browsers with JavaScript off, while text browsers ignore it.
 
 For the live check, optionally add the secrets `LIVE_BEDROCK_HOST` (a dual-stack Bedrock server that is always up) and `LIVE_JAVA_HOST` (a Java server that is always up). Without them, those checks are skipped.
 

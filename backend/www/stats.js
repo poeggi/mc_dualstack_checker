@@ -67,10 +67,10 @@ const shown = () => (metric === "requests" ? split : "family");
 
 // What the picked numbers mean, by metric and, for requests, split.
 const EXPLAIN = {
-    "requests family": "Requests: every check sent to the API. IPv4 and IPv6: how the visitor's browser connected to the API.",
-    "requests cache": "Requests: every check sent to the API. Fresh: the server was asked. Cached: an answer from the last 60 seconds was reused.",
-    "clients family": "Clients: distinct visitors, each an IPv4 address or an IPv6 /64, estimated. IPv4 and IPv6: how they connected to the API.",
-    "servers family": "Queried servers: distinct addresses and ports the API asked, estimated. IPv4 and IPv6: the server's address."
+    "requests family": "Requests: checks sent to the API. IPv4/6: how the browser reached the API.",
+    "requests cache": "Requests: checks sent to the API. Fresh: server asked. Cached: recent answer reused.",
+    "clients family": "Clients: distinct visitors (IPv4 address or IPv6 /64). IPv4/6: their connection.",
+    "servers family": "Queried servers: distinct addresses and ports checked. IPv4/6: the server's address."
 };
 
 // recorded tells whether a period is split by cache use; periods from

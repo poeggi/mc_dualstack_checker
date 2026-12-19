@@ -16,15 +16,12 @@
 <main>
     <p>Live Web API of mc_dualstack_checker. It checks Minecraft servers (Bedrock and Java) over IPv4 and IPv6 and is fully dual-stack itself. The live service is free to use for non-commercial users or purposes only.</p>
     <ul>
-        <li><a href="https://www.poggensee.it/mc_dualstack_check/">Web interface</a></li>
+        <li><a href="https://www.poggensee.it/mc_dualstack_check/">Web frontend (live checker)</a></li>
         <li><a href="https://github.com/poeggi/mc_dualstack_checker/blob/main/docs/api.md">API documentation</a></li>
         <li><a href="https://github.com/poeggi/mc_dualstack_checker">Source code (GitHub)</a></li>
         <li><a href="stats">Usage statistics</a></li>
     </ul>
-    <pre>GET /ping?ip=&lt;addr&gt;&amp;port=&lt;n&gt;&amp;edition=bedrock|java[&amp;host=&lt;name&gt;]
-GET /ping?host=&lt;name&gt;&amp;family=4|6&amp;port=&lt;n&gt;&amp;edition=bedrock|java
-GET /health</pre>
-    <pre>curl "https://mcdscheck-api.poggensee.it/ping?host=mc.example.com&amp;family=6&amp;port=19132&amp;edition=bedrock"</pre>
+    <pre>GET /ping?host=mc.example.com&amp;family=6&amp;port=19132&amp;edition=bedrock</pre>
 </main>
     <footer>
         Usage limits per user/client apply, check <a href="https://github.com/poeggi/mc_dualstack_checker#readme">README</a> for details.<br>
